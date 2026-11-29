@@ -8,6 +8,8 @@ export type PiAgentPolicy = {
   readonly inheritProjectContext: true;
   readonly inheritGlobalContext: false;
   readonly inheritSkills: false;
+  readonly skills?: readonly string[];
+  readonly skillPath?: readonly string[];
   readonly allowNestedSubagents: false;
 };
 
@@ -33,6 +35,7 @@ export const agentPolicy = {
     capabilityClass: "read-only", tools: gitEvidenceTools, excludeTools: ["edit", "write"],
     permissions: readOnlyPermissions, acceptanceRole: "read-only", defaultContext: "fresh",
     inheritProjectContext: true, inheritGlobalContext: false, inheritSkills: false,
+    skills: ["kapisch"], skillPath: ["../skills"],
     allowNestedSubagents: false,
   },
   "kapisch-implementer": {

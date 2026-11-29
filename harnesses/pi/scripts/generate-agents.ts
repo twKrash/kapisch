@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { agentPolicy } from "../policy/agents.ts";
+import { agentPolicy, type PiAgentPolicy } from "../policy/agents.ts";
 
 export type CanonicalAgent = {
   name: keyof typeof agentPolicy;
@@ -92,7 +92,7 @@ function piModel(model: string): string {
 }
 
 export function generateAgentMarkdown(profile: CanonicalAgent): string {
-  const policy = agentPolicy[profile.name];
+  const policy: PiAgentPolicy = agentPolicy[profile.name];
   const lines = [
     "---",
     `name: ${JSON.stringify(profile.name)}`,
@@ -107,6 +107,10 @@ export function generateAgentMarkdown(profile: CanonicalAgent): string {
     `inheritSkills: ${policy.inheritSkills}`,
     `allowNestedSubagents: ${policy.allowNestedSubagents}`,
   ];
+  if (policy.skills?.length)
+    lines.push(`skills: ${policy.skills.join(", ")}`);
+  if (policy.skillPath?.length)
+    lines.push(`skillPath: ${policy.skillPath.join(", ")}`);
   if (policy.excludeTools.length)
     lines.push(`excludeTools: ${policy.excludeTools.join(", ")}`);
   if (policy.permissions) {

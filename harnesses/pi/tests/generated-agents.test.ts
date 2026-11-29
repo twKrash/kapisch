@@ -7,6 +7,21 @@ import {
   generateAgentMarkdown,
 } from "../scripts/generate-agents.ts";
 
+test("reviewer explicitly selects its package-local Kapisch skill", async () => {
+  const profiles = await canonicalAgents(root);
+  const reviewer = profiles.find(({ name }) => name === "kapisch-reviewer");
+  if (!reviewer) throw new Error("Canonical reviewer profile is missing");
+  const output = generateAgentMarkdown(reviewer);
+  const frontmatter = output.split(/^---\s*$/m)[1];
+  assert.match(frontmatter, /^inheritSkills: false$/m);
+  assert.match(frontmatter, /^skills: kapisch$/m);
+  assert.match(frontmatter, /^skillPath: \.\.\/skills$/m);
+  const skill = new URL("../skills/kapisch/SKILL.md", generated);
+  const baseline = new URL("./references/reviewer-baseline.md", skill);
+  assert.match(readFileSync(skill, "utf8"), /name: kapisch/);
+  assert.match(readFileSync(baseline, "utf8"), /Decision Challenge/);
+});
+
 const root = new URL("../../../", import.meta.url);
 const generated = new URL("../agents/", import.meta.url);
 const required = [

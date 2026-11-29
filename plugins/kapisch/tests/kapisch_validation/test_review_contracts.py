@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -11,6 +15,44 @@ def contract(relative: str) -> str:
 
 
 class ReviewContractTests(unittest.TestCase):
+    def test_reviewer_python_verification_does_not_write_bytecode(self) -> None:
+        profile = contract("agents/kapisch-reviewer.toml")
+        baseline = contract("skills/kapisch/references/reviewer-baseline.md")
+        for instructions in (profile, baseline):
+            self.assertIn("python -B", instructions)
+            self.assertIn("PYTHONDONTWRITEBYTECODE=1", instructions)
+            self.assertIn("__pycache__", instructions)
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            environment = dict(os.environ)
+            environment.pop("PYTHONDONTWRITEBYTECODE", None)
+            environment.pop("PYTHONPYCACHEPREFIX", None)
+            script = (
+                "import reviewed_module; import subprocess,sys; "
+                "subprocess.run([sys.executable, '-c', "
+                "'import reviewed_module'], check=True)"
+            )
+            for protected in (False, True):
+                target = root / ("protected" if protected else "control")
+                target.mkdir()
+                (target / "reviewed_module.py").write_text("VALUE = 1\n")
+                env = dict(environment)
+                flags = []
+                if protected:
+                    env["PYTHONDONTWRITEBYTECODE"] = "1"
+                    flags = ["-B"]
+                result = subprocess.run(
+                    [sys.executable, *flags, "-c", script],
+                    cwd=target,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with self.subTest(protected=protected):
+                    self.assertEqual((target / "__pycache__").exists(), not protected)
+
     def test_blocking_findings_are_causal_to_the_bound_diff(self) -> None:
         review = contract("skills/kapisch/references/review.md")
         profile = contract("agents/kapisch-reviewer.toml")
@@ -307,8 +349,9 @@ class ReviewContractTests(unittest.TestCase):
         self.assertNotIn("no-finding rationale", case)
         self.assertNotIn("oracle", case.lower())
 
-
-    def test_reference_oracles_define_severity_calibration_outside_targets(self) -> None:
+    def test_reference_oracles_define_severity_calibration_outside_targets(
+        self,
+    ) -> None:
         cases = {
             "document-only": {
                 "DOC-F1 — P1",
