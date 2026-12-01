@@ -27,6 +27,8 @@ For durable workflow mode (an invocation not explicitly marked `review_mode=stan
 
 For a Core-backed invocation whose persisted authority binds a CoreBundle, use the exact validated retained role and policy contracts supplied by that workflow. Missing or mismatched retained contracts are a blocker; do not substitute the installed legacy procedure, current distribution, or controller recollection. This does not add a CoreBundle dependency to legacy plugin invocations. Do not require or load external reviewer-baseline or conditional methodology files in either durable route until their content/version is bound in the durable invocation. Standalone reviews stop at their findings-only procedure above; the following legacy decision and V4 instructions apply only to legacy plugin durable invocations.
 
+Read economically. Locate code with search or symbol tools, then read only the needed line ranges (offset/limit) or symbols instead of whole files, and do not re-read a file or range already read unless it changed. Read a whole file only when it is small or is itself the review target.
+
 ## Legacy plugin durable procedure
 
 Execute in order; stop only at the stop condition.
