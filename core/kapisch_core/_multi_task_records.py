@@ -276,14 +276,14 @@ class _Transitions:
             raise ContractError(DECISION_ALREADY_BOUND)
 
 
-def _check_stored_frozen(
-    revisions: list[Stored], tasks: dict[str, TaskRecords]
-) -> None:
-    """Rule 2 on stored history: after its claim's WorkOrder, a claimed task is
-    byte-equal to the claimed entry or absent. A malformed claim is judged by status.
-    One pass over the stored entries, so the cost stays linear in stored history."""
+def _claimed_entries(
+    revisions: list[Stored],
+    entries: list[dict[str, Any]],
+    tasks: dict[str, TaskRecords],
+) -> dict[str, tuple[int, bytes]]:
+    """Each claimed task's bound revision number and its canonical entry there.
+    A malformed or unknown claim is skipped: status judges it."""
     index = {stored.ref: number for number, stored in enumerate(revisions)}
-    entries = [task_entries(stored.record) for stored in revisions]
     claimed: dict[str, tuple[int, bytes]] = {}
     for task_id, records in tasks.items():
         ref = (
@@ -292,6 +292,17 @@ def _check_stored_frozen(
         start = index.get(ref) if isinstance(ref, str) else None
         if start is not None and task_id in entries[start]:
             claimed[task_id] = (start, _canonical(entries[start][task_id]))
+    return claimed
+
+
+def _check_stored_frozen(
+    revisions: list[Stored], tasks: dict[str, TaskRecords]
+) -> None:
+    """Rule 2 on stored history: after its claim's WorkOrder, a claimed task is
+    byte-equal to the claimed entry or absent. One pass over the stored entries, so
+    the cost stays linear in stored history."""
+    entries = [task_entries(stored.record) for stored in revisions]
+    claimed = _claimed_entries(revisions, entries, tasks)
     for number, present in enumerate(entries):
         for task_id, entry in present.items():
             start, frozen = claimed.get(task_id, (number, b""))

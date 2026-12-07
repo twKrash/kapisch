@@ -72,16 +72,19 @@ def _check_trigger(run: RunPaths, trigger: Any) -> None:
     if ("ref" in trigger) != ("digest" in trigger):
         raise ContractError(INVALID_TRIGGER)
     if "ref" in trigger:
-        ref, digest = trigger["ref"], trigger["digest"]
-        if not isinstance(ref, str) or not isinstance(digest, str):
-            raise ContractError(INVALID_TRIGGER)
-        # Spec §3: the ref is spelled inside this Run and resolves inside it.
-        if not ref.startswith(f"{run.directory}/") or not _resolve(
-            run.state / ref, "trigger"
-        ).is_relative_to(_resolve(run.state / run.directory, "run")):
-            raise ContractError(INVALID_TRIGGER)
-        if _load_with_digest(run.state, ref, require_digest=False)[1] != digest:
-            raise ContractError(TRIGGER_MISMATCH)
+        _check_trigger_ref(run, trigger["ref"], trigger["digest"])
+
+
+def _check_trigger_ref(run: RunPaths, ref: Any, digest: Any) -> None:
+    if not isinstance(ref, str) or not isinstance(digest, str):
+        raise ContractError(INVALID_TRIGGER)
+    # Spec §3: the ref is spelled inside this Run and resolves inside it.
+    if not ref.startswith(f"{run.directory}/") or not _resolve(
+        run.state / ref, "trigger"
+    ).is_relative_to(_resolve(run.state / run.directory, "run")):
+        raise ContractError(INVALID_TRIGGER)
+    if _load_with_digest(run.state, ref, require_digest=False)[1] != digest:
+        raise ContractError(TRIGGER_MISMATCH)
 
 
 def _check_identity(

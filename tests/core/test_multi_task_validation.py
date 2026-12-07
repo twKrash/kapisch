@@ -392,14 +392,11 @@ class HistoricalTransitionTests(ValidationCase):
 
     def test_a_changed_workorder_identity_is_refused(self) -> None:
         self.write_revision_2(self.first, [task("A"), task("B")], workorder_id="w2")
-        self.assertEqual(
-            self.fresh_process_status(),
-            "WorkOrder identity changed between revisions",
-        )
+        self.refuses("WorkOrder identity changed between revisions", self.status)
 
     def test_a_task_id_that_changes_case_is_refused(self) -> None:
         self.write_revision_2(self.approve("d2"), [task("a"), task("B")])
-        self.assertEqual(self.fresh_process_status(), "duplicate task identity")
+        self.refuses("duplicate task identity", self.status)
 
     def test_a_claimed_task_changed_under_a_new_approval_is_refused(self) -> None:
         self.claim("A")
@@ -407,7 +404,7 @@ class HistoricalTransitionTests(ValidationCase):
             self.approve("d2"),
             [task("A", acceptance_criteria=["changed"]), task("B")],
         )
-        self.assertEqual(self.fresh_process_status(), "claimed task is frozen: A")
+        self.refuses("claimed task is frozen: A", self.status)
 
     def test_an_unclaimed_task_changed_after_a_claim_is_accepted(self) -> None:
         self.claim("A")
@@ -415,13 +412,13 @@ class HistoricalTransitionTests(ValidationCase):
             self.approve("d2"),
             [task("A"), task("B", acceptance_criteria=["changed"])],
         )
-        self.assertEqual(self.fresh_process_status(), "ok")
+        self.assertTrue(self.status())
 
     def test_a_claimed_task_reintroduced_identically_is_accepted(self) -> None:
         self.claim("A")
         self.write_revision_2(self.approve("d2"), [task("B")])
         self.write_revision_3(self.approve("d3"), [task("A"), task("B")])
-        self.assertEqual(self.fresh_process_status(), "ok")
+        self.assertTrue(self.status())
 
     def test_a_claimed_task_reintroduced_changed_is_refused(self) -> None:
         self.claim("A")
@@ -429,12 +426,12 @@ class HistoricalTransitionTests(ValidationCase):
         self.write_revision_3(
             self.approve("d3"), [task("A", acceptance_criteria=["changed"]), task("B")]
         )
-        self.assertEqual(self.fresh_process_status(), "claimed task is frozen: A")
+        self.refuses("claimed task is frozen: A", self.status)
 
     def test_a_claimed_task_removed_is_accepted(self) -> None:
         self.claim("A")
         self.write_revision_2(self.approve("d2"), [task("B")])
-        self.assertEqual(self.fresh_process_status(), "ok")
+        self.assertTrue(self.status())
 
 
 class ClaimGateTests(ValidationCase):
