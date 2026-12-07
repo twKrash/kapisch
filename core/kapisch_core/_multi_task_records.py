@@ -152,6 +152,10 @@ def load_history(run: RunPaths) -> History:
             decision.digest,
             applicability.record,
         )
+    # Rules 1, 2 and 4 again for every stored transition, so reconstruction cannot
+    # accept a history that publication would have refused.
+    if revisions:
+        _check_stored_transitions(revisions, history.tasks)
     return history
 
 
@@ -168,19 +172,6 @@ def validate_expanded_run(
 
 def _canonical(value: dict[str, Any]) -> bytes:
     return _serialize_json(value, "invalid canonical JSON")
-
-
-def _check_global_task_ids(work: dict[str, Any], history: History) -> None:
-    """A task ID never changes case between revisions: no task is ever forgotten."""
-    ever = {
-        task["task_id"]
-        for revision in history.revisions
-        for task in revision.record["tasks"]
-    }
-    folded = {task_id.casefold(): task_id for task_id in ever}
-    for task_id in task_entries(work):
-        if folded.get(task_id.casefold(), task_id) != task_id:
-            raise ContractError(DUPLICATE_TASK)
 
 
 def _bound_records(
@@ -229,51 +220,103 @@ def _approval_relevant(entry: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if k not in _FREE_EDIT_FIELDS}
 
 
-def _approval_required(work: dict[str, Any], history: History) -> bool:
-    """Rule 4: removal, reintroduction with a changed entry, or a changed task other
-    than its edges or scope reason. A changed subject or scope cannot reach here:
-    the caller's binding check already ties them to this same decision."""
-    head = history.revisions[-1].record
-    head_entries, entries = task_entries(head), task_entries(work)
-    if set(head_entries) - set(entries):
-        return True
-    last_seen: dict[str, dict[str, Any]] = {}
-    for revision in history.revisions:
-        last_seen.update(task_entries(revision.record))
-    for task_id, entry in entries.items():
-        if task_id in head_entries:
-            before, after = (
-                _approval_relevant(head_entries[task_id]),
-                _approval_relevant(entry),
-            )
-            if _canonical(before) != _canonical(after):
-                return True
-        elif task_id in last_seen and _canonical(last_seen[task_id]) != _canonical(
-            entry
-        ):
+class _Transitions:
+    """What revision rules 1 and 4 compare a new WorkOrder with, grown one revision
+    at a time so a replay of the whole history stays linear."""
+
+    def __init__(self, revisions: list[Stored]) -> None:
+        self.workorder_id = revisions[0].record["workorder_id"]
+        self.decisions: set[str] = set()
+        self.last_seen: dict[str, dict[str, Any]] = {}
+        self.folded: dict[str, str] = {}
+        for stored in revisions:
+            self.add(stored.record)
+
+    def add(self, work: dict[str, Any]) -> None:
+        self.head, self.head_entries = work, task_entries(work)
+        self.decisions.add(work["decision_id"])
+        for task_id, entry in self.head_entries.items():
+            self.last_seen[task_id] = entry
+            self.folded.setdefault(task_id.casefold(), task_id)
+
+    def check_identity(self, work: dict[str, Any]) -> None:
+        """Rule 1: one WorkOrder identity; a task ID never changes case."""
+        if work["workorder_id"] != self.workorder_id:
+            raise ContractError(WORKORDER_IDENTITY_CHANGED)
+        for task_id in task_entries(work):
+            if self.folded.get(task_id.casefold(), task_id) != task_id:
+                raise ContractError(DUPLICATE_TASK)
+
+    def _approval_required(self, work: dict[str, Any]) -> bool:
+        """Rule 4: removal, reintroduction with a changed entry, or a changed task
+        other than its edges or scope reason. A changed subject or scope cannot reach
+        here: the caller's binding check already ties them to this same decision."""
+        entries = task_entries(work)
+        if set(self.head_entries) - set(entries):
             return True
-    return False
+        for task_id, entry in entries.items():
+            if task_id in self.head_entries:
+                before, after = (
+                    _approval_relevant(self.head_entries[task_id]),
+                    _approval_relevant(entry),
+                )
+                if _canonical(before) != _canonical(after):
+                    return True
+            elif task_id in self.last_seen and _canonical(
+                self.last_seen[task_id]
+            ) != _canonical(entry):
+                return True
+        return False
+
+    def check_approval(self, work: dict[str, Any]) -> None:
+        if work["decision_id"] == self.head["decision_id"]:
+            if self._approval_required(work):
+                raise ContractError(NEW_APPROVAL_REQUIRED)
+        elif work["decision_id"] in self.decisions:
+            raise ContractError(DECISION_ALREADY_BOUND)
 
 
-def _check_approval(work: dict[str, Any], history: History) -> None:
-    head = history.revisions[-1].record
-    bound = {revision.record["decision_id"] for revision in history.revisions}
-    if work["decision_id"] == head["decision_id"]:
-        if _approval_required(work, history):
-            raise ContractError(NEW_APPROVAL_REQUIRED)
-    elif work["decision_id"] in bound:
-        raise ContractError(DECISION_ALREADY_BOUND)
+def _check_stored_frozen(
+    revisions: list[Stored], tasks: dict[str, TaskRecords]
+) -> None:
+    """Rule 2 on stored history: after its claim's WorkOrder, a claimed task is
+    byte-equal to the claimed entry or absent. A malformed claim is judged by status.
+    One pass over the stored entries, so the cost stays linear in stored history."""
+    index = {stored.ref: number for number, stored in enumerate(revisions)}
+    entries = [task_entries(stored.record) for stored in revisions]
+    claimed: dict[str, tuple[int, bytes]] = {}
+    for task_id, records in tasks.items():
+        ref = (
+            None if records.claim is None else records.claim.record.get("workorder_ref")
+        )
+        start = index.get(ref) if isinstance(ref, str) else None
+        if start is not None and task_id in entries[start]:
+            claimed[task_id] = (start, _canonical(entries[start][task_id]))
+    for number, present in enumerate(entries):
+        for task_id, entry in present.items():
+            start, frozen = claimed.get(task_id, (number, b""))
+            if number > start and _canonical(entry) != frozen:
+                raise ContractError(f"{CLAIMED_TASK_FROZEN}: {task_id}")
+
+
+def _check_stored_transitions(
+    revisions: list[Stored], tasks: dict[str, TaskRecords]
+) -> None:
+    state = _Transitions(revisions[:1])
+    for stored in revisions[1:]:
+        state.check_identity(stored.record)
+        state.check_approval(stored.record)
+        state.add(stored.record)
+    _check_stored_frozen(revisions, tasks)
 
 
 def validate_revision(run: RunPaths, history: History, work: dict[str, Any]) -> None:
     """Revision rules 1-5 against persisted history; the caller holds the lock."""
     validate_workorder_shape(work, run.run_id, len(history.revisions) + 1)
-    if history.revisions:
-        first = history.revisions[0].record
-        if work["workorder_id"] != first["workorder_id"]:
-            raise ContractError(WORKORDER_IDENTITY_CHANGED)
-        _check_global_task_ids(work, history)
+    state = _Transitions(history.revisions) if history.revisions else None
+    if state:
+        state.check_identity(work)
     _check_binding(run, history, work)
-    if history.revisions:
+    if state:
         _check_claimed_tasks_frozen(work, history)
-        _check_approval(work, history)
+        state.check_approval(work)

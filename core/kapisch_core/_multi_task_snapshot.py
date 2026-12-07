@@ -154,6 +154,23 @@ def _check_task_records(run: RunPaths, history: History) -> None:
             raise ContractError(f"{INVALID_RESULT}: {task_id}")
 
 
+def _check_claim_gates(
+    history: History, reports: list[Stored], gates: list[Stored]
+) -> None:
+    """A claim's gate is still the persisted gate it names, judging its own report."""
+    for task_id, records in history.tasks.items():
+        bound = (
+            None
+            if records.claim is None
+            else (records.claim.record["gate_ref"], records.claim.record["gate_digest"])
+        )
+        if bound is None or bound == (None, None):
+            continue
+        gate = next((g for g in gates if (g.ref, g.digest) == bound), None)
+        if gate is None or _judged_report(gate, reports) is None:
+            raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+
+
 def _valid_issue(issue: dict[str, Any]) -> bool:
     ids = issue.get("affected_task_ids")
     return issue.get("run_wide") is True or (
@@ -227,6 +244,7 @@ def load_snapshot(run: RunPaths) -> Snapshot:
     reports = load_numbered(run, "aggregations")
     gates = load_gates(run)
     _check_task_records(run, history)
+    _check_claim_gates(history, reports, gates)
     if reports:
         _check_latest_report(reports[-1])
     if gates:

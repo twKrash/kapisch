@@ -16,7 +16,13 @@ from kapisch_core._multi_task_records import open_run
 from kapisch_core._multi_task_snapshot import load_snapshot
 from kapisch_core._multi_task_status import NO_COMPLETION, completion_failure
 from kapisch_core.task_contract import ContractError
-from multi_task_fixtures import MultiTaskCase, gate_task, task, write_task
+from multi_task_fixtures import (
+    MultiTaskCase,
+    gate_task,
+    task,
+    write_json,
+    write_task,
+)
 
 BAD_CLAIM = "invalid claim record: A"
 
@@ -326,6 +332,148 @@ class ConsumedEvidenceTests(ValidationCase):
         )
         self.rewrite("gates/1.json", issues=[{**issue, "affected_task_ids": []}])
         self.refuses("invalid gate record", self.status)
+
+
+class HistoricalTransitionTests(ValidationCase):
+    """A stored revision that removes a task needs the approval publication demands."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.first = self.start([task("A"), task("B")])[:2]
+
+    def write_revision_2(self, approved: Any, tasks: Any = None, **fields: Any) -> None:
+        decision, applicability = approved
+        write_json(
+            self.run_dir / "workorders/2.json",
+            self.revision_record(
+                2, decision, applicability, tasks or [task("A")], **fields
+            ),
+        )
+
+    def write_revision_3(self, approved: Any, tasks: Any) -> None:
+        decision, applicability = approved
+        write_json(
+            self.run_dir / "workorders/3.json",
+            self.revision_record(3, decision, applicability, tasks),
+        )
+
+    def fresh_process_status(self) -> str:
+        code = (
+            "import sys\n"
+            "from kapisch_core import multi_task\n"
+            "from kapisch_core.task_contract import ContractError\n"
+            "root, ref = sys.argv[1:3]\n"
+            "try:\n"
+            "    multi_task.multi_task_status(root, ref, source_root=root)\n"
+            "    print('ok')\n"
+            "except ContractError as error:\n"
+            "    print(error)\n"
+        )
+        package_root = str(Path(str(task_contract.__file__)).resolve().parent.parent)
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(self.root), self.run_ref],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, "PYTHONPATH": package_root},
+        )
+        self.assertEqual(done.stderr, "")
+        return done.stdout.strip()
+
+    def test_a_removal_with_a_new_approval_is_accepted(self) -> None:
+        self.write_revision_2(self.approve("d2"))
+        self.assertEqual(self.fresh_process_status(), "ok")
+
+    def test_the_same_removal_without_a_new_approval_is_refused(self) -> None:
+        self.write_revision_2(self.first)
+        self.assertEqual(
+            self.fresh_process_status(), "revision requires a new approval decision"
+        )
+
+    def test_a_changed_workorder_identity_is_refused(self) -> None:
+        self.write_revision_2(self.first, [task("A"), task("B")], workorder_id="w2")
+        self.assertEqual(
+            self.fresh_process_status(),
+            "WorkOrder identity changed between revisions",
+        )
+
+    def test_a_task_id_that_changes_case_is_refused(self) -> None:
+        self.write_revision_2(self.approve("d2"), [task("a"), task("B")])
+        self.assertEqual(self.fresh_process_status(), "duplicate task identity")
+
+    def test_a_claimed_task_changed_under_a_new_approval_is_refused(self) -> None:
+        self.claim("A")
+        self.write_revision_2(
+            self.approve("d2"),
+            [task("A", acceptance_criteria=["changed"]), task("B")],
+        )
+        self.assertEqual(self.fresh_process_status(), "claimed task is frozen: A")
+
+    def test_an_unclaimed_task_changed_after_a_claim_is_accepted(self) -> None:
+        self.claim("A")
+        self.write_revision_2(
+            self.approve("d2"),
+            [task("A"), task("B", acceptance_criteria=["changed"])],
+        )
+        self.assertEqual(self.fresh_process_status(), "ok")
+
+    def test_a_claimed_task_reintroduced_identically_is_accepted(self) -> None:
+        self.claim("A")
+        self.write_revision_2(self.approve("d2"), [task("B")])
+        self.write_revision_3(self.approve("d3"), [task("A"), task("B")])
+        self.assertEqual(self.fresh_process_status(), "ok")
+
+    def test_a_claimed_task_reintroduced_changed_is_refused(self) -> None:
+        self.claim("A")
+        self.write_revision_2(self.approve("d2"), [task("B")])
+        self.write_revision_3(
+            self.approve("d3"), [task("A", acceptance_criteria=["changed"]), task("B")]
+        )
+        self.assertEqual(self.fresh_process_status(), "claimed task is frozen: A")
+
+    def test_a_claimed_task_removed_is_accepted(self) -> None:
+        self.claim("A")
+        self.write_revision_2(self.approve("d2"), [task("B")])
+        self.assertEqual(self.fresh_process_status(), "ok")
+
+
+class ClaimGateTests(ValidationCase):
+    """B's claim binds gate 1; a newer gate must not hide a lost or changed gate 1."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start([task("A"), task("B", depends_on=["A"])])
+        self.claim("A")
+        result_a = self.finish("A")
+        self.publish_report(1)
+        self.publish_gate(
+            1, [gate_task("A", "eligible", result_a), gate_task("B", "pending")]
+        )
+        self.claim("B")
+        result_b = self.finish("B")
+        self.publish_report(2)
+        self.publish_gate(
+            2,
+            [
+                gate_task("A", "eligible", result_a),
+                gate_task("B", "eligible", result_b),
+            ],
+        )
+        self.bound = self.stored("tasks/B/claims/1.json").record["gate_ref"]
+        self.assertTrue(self.bound.endswith("gates/1.json"))
+        self.assertTrue(self.status())
+
+    def test_a_missing_bound_gate_is_refused(self) -> None:
+        (self.run_dir / "gates/1.json").unlink()
+        self.refuses("invalid claim record: B", self.status)
+
+    def test_a_changed_bound_gate_is_refused(self) -> None:
+        self.rewrite("gates/1.json", issues=[{"description": "x", "run_wide": True}])
+        self.refuses("invalid claim record: B", self.status)
+
+    def test_a_bound_gate_that_lost_its_report_is_refused(self) -> None:
+        self.rewrite("aggregations/1.json", trigger={"text": "changed"})
+        self.refuses("invalid claim record: B", self.status)
 
 
 class ClaimRecordTests(ValidationCase):

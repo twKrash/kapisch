@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unittest
 from typing import Any
 
+from kapisch_core import multi_task
 from kapisch_core.task_contract import ContractError, validate_outcome
 from multi_task_fixtures import MultiTaskCase, gate_task, task, write_json
 
@@ -212,6 +214,47 @@ class ReportTests(AggregationCase):
             2,
             trigger={**trigger, "digest": "3" * 64},
         )
+
+    def test_trigger_reference_stays_inside_this_run(self) -> None:
+        other = multi_task.create_multi_task_run(self.root, source_root=self.root)
+        digest = hashlib.sha256((self.root / other).read_bytes()).hexdigest()
+        self.refuses(
+            "invalid aggregation trigger",
+            self.publish_report,
+            1,
+            trigger={"text": "t", "ref": other, "digest": digest},
+        )
+        self.assertFalse((self.run_dir / "aggregations/1.json").exists())
+
+    def test_trigger_alias_outside_this_run_is_refused(self) -> None:
+        decision = self.stored("decisions/d1.json")
+        (self.root / "foreign-trigger.json").symlink_to(self.root / decision.ref)
+        self.refuses(
+            "invalid aggregation trigger",
+            self.publish_report,
+            1,
+            trigger={
+                "text": "t",
+                "ref": "foreign-trigger.json",
+                "digest": decision.digest,
+            },
+        )
+        self.assertFalse((self.run_dir / "aggregations/1.json").exists())
+
+    def test_trigger_symlink_into_another_run_is_refused(self) -> None:
+        other = multi_task.create_multi_task_run(self.root, source_root=self.root)
+        out = self.root / self.claim("A").record["output_ref"]
+        out.mkdir(parents=True)
+        (out / "trigger.json").symlink_to(self.root / other)
+        ref = f"{out.relative_to(self.root).as_posix()}/trigger.json"
+        digest = hashlib.sha256((self.root / other).read_bytes()).hexdigest()
+        self.refuses(
+            "invalid aggregation trigger",
+            self.publish_report,
+            1,
+            trigger={"text": "t", "ref": ref, "digest": digest},
+        )
+        self.assertFalse((self.run_dir / "aggregations/1.json").exists())
 
     def test_evidence_refs_cite_only_persisted_evidence(self) -> None:
         claim = self.claim("A")

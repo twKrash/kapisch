@@ -19,7 +19,7 @@ from ._multi_task_store import (
     publish,
     require_object,
 )
-from ._task_artifacts import ContractError, _load_with_digest, _required_text
+from ._task_artifacts import ContractError, _load_with_digest, _required_text, _resolve
 
 REPORT_STATUSES = frozenset({"not_started", "missing", *RESULT_STATUSES})
 INVALID_REPORT_FIELDS = "invalid aggregation report fields"
@@ -74,6 +74,11 @@ def _check_trigger(run: RunPaths, trigger: Any) -> None:
     if "ref" in trigger:
         ref, digest = trigger["ref"], trigger["digest"]
         if not isinstance(ref, str) or not isinstance(digest, str):
+            raise ContractError(INVALID_TRIGGER)
+        # Spec §3: the ref is spelled inside this Run and resolves inside it.
+        if not ref.startswith(f"{run.directory}/") or not _resolve(
+            run.state / ref, "trigger"
+        ).is_relative_to(_resolve(run.state / run.directory, "run")):
             raise ContractError(INVALID_TRIGGER)
         if _load_with_digest(run.state, ref, require_digest=False)[1] != digest:
             raise ContractError(TRIGGER_MISMATCH)
