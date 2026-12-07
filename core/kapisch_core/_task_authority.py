@@ -107,6 +107,30 @@ def _validate_governing_binding(
         raise ContractError("governing inputs require reassessment")
 
 
+def _validate_decision_covers_workorder(
+    decision: dict[str, Any], work: dict[str, Any]
+) -> None:
+    if (
+        decision["decision_type"] != "approval"
+        or decision["subject"] != work.get("subject")
+        or decision["scope"] != work.get("scope")
+    ):
+        raise ContractError("work order is not authorized")
+
+
+def _validate_workorder_binding(
+    state_root: Path,
+    work: dict[str, Any],
+    decision: dict[str, Any],
+    decision_digest: str,
+    applicability: dict[str, Any],
+) -> None:
+    """The WS-2 decision binding that both WorkOrder formats share."""
+    _validate_decision_covers_workorder(decision, work)
+    _validate_governing_binding(state_root, work, decision, applicability)
+    _validate_applicability(applicability, work, decision, decision_digest)
+
+
 def _validate_workorder(
     state_root: Path,
     source_root: Path,
@@ -127,12 +151,7 @@ def _validate_workorder(
     decision_id = decision["decision_id"]
     if work.get("decision_id") != decision_id:
         raise ContractError("decision reference mismatch")
-    if (
-        decision["decision_type"] != "approval"
-        or decision["subject"] != work.get("subject")
-        or decision["scope"] != work.get("scope")
-    ):
-        raise ContractError("work order is not authorized")
+    _validate_decision_covers_workorder(decision, work)
     if "tasks" in work:
         raise ContractError("work order must contain exactly one task")
     task = work.get("task")
