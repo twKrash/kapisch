@@ -130,6 +130,14 @@ def _read_decision_record(
     decision, actual_digest = _load_with_digest(
         root, ref, digest, require_digest=require_digest
     )
+    _validate_decision_fields(decision, run_directory, ref)
+    return _DecisionRecord(ref, actual_digest, decision)
+
+
+def _validate_decision_fields(
+    decision: dict[str, Any], run_directory: str, ref: str
+) -> None:
+    """Validate a parsed HumanDecision against its Run and portable reference."""
     decision_id = _required_id(decision, "decision_id", "decision identity")
     if Path(ref).name != f"{decision_id}.json":
         raise ContractError("decision identity is not unique or reference mismatches")
@@ -149,7 +157,6 @@ def _read_decision_record(
         if field in decision:
             _required_text(decision, field, "decision " + field)
     _validated_historical_inputs(decision.get("governing_inputs"))
-    return _DecisionRecord(ref, actual_digest, decision)
 
 
 def _load_decision(

@@ -33,6 +33,15 @@ class ContractError(ValueError):
     """A durable task contract record is malformed or fails acceptance."""
 
 
+def _read_regular_file(path: Path, ref: str) -> bytes:
+    try:
+        if not path.is_file():  # a FIFO would block the read
+            raise OSError(ref)
+        return path.read_bytes()
+    except OSError as exc:
+        raise ContractError(f"unreadable artifact: {ref}") from exc
+
+
 def _read_bytes(root: Path, ref: Any, digest: Any) -> bytes:
     if (
         not isinstance(ref, str)
@@ -43,10 +52,7 @@ def _read_bytes(root: Path, ref: Any, digest: Any) -> bytes:
     path = _resolve(root / ref)
     if not path.is_relative_to(root):
         raise ContractError("portable reference escapes project root")
-    try:
-        raw = path.read_bytes()
-    except OSError as exc:
-        raise ContractError(f"unreadable artifact: {ref}") from exc
+    raw = _read_regular_file(path, ref)
     if (
         not isinstance(digest, str)
         or not _DIGEST.fullmatch(digest)
@@ -137,10 +143,7 @@ def _read_bytes_without_digest(root: Path, ref: Any) -> bytes:
     path = _resolve(root / ref)
     if not path.is_relative_to(root):
         raise ContractError("portable reference escapes project root")
-    try:
-        return path.read_bytes()
-    except OSError as exc:
-        raise ContractError(f"unreadable artifact: {ref}") from exc
+    return _read_regular_file(path, ref)
 
 
 def _artifact_target(root: Path, ref: str) -> tuple[Path, Path]:

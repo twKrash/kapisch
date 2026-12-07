@@ -1,6 +1,6 @@
-# Task-first single-task contract
+# Task-first contract
 
-This contract covers one persisted Run, one authorized WorkOrder containing exactly one task, one Attempt, one aggregation report, and a coordinator-produced Outcome. It does not schedule tasks, retry work, or invoke an LLM. Files are project-relative JSON references with SHA-256 digests over exact bytes.
+The single-task format covers one persisted Run, one authorized WorkOrder containing exactly one task, one Attempt, one aggregation report, and a coordinator-produced Outcome. It does not schedule tasks, retry work, or invoke an LLM; the expanded multi-task format is specified in its own section at the end. Files are project-relative JSON references with SHA-256 digests over exact bytes.
 
 ## Portable records and authority
 
@@ -163,3 +163,202 @@ listed keys.
 Every public kernel entry receives an explicit `state_root` and keyword-only `source_root`; one root validator checks both once and fails with `invalid state_root/source_root mapping` unless they are checkout roots in the same repository and `state_root` is primary. The core validates canonical Run IDs, exact bytes/digests, confinement under `state_root`, same-Run references, decision identity uniqueness only within the owning Run's decisions directory, required HumanDecision `run_id`, authorization scope, applicability, one-task shape, Attempt/WorkOrder/Decision bindings, dispatch-claim/Run/WorkOrder/Decision bindings, report/Attempt digest and output-reference/digest bindings, output evidence, and complete coverage. Governing Git inputs must be tracked and match the stored digest in HEAD, the index, and the working tree of `source_root`; any change requires reassessment. Missing, malformed, duplicate, failed, stale, unsupported, or mismatched artifacts fail closed. The uniqueness check assumes complete enumeration of intact local artifact directories; it is not a security boundary against arbitrary local filesystem corruption or a subject able to modify authoritative artifacts. An unreadable directory omitted by a filesystem API can hide a duplicate Decision ID, so uniqueness is guaranteed only over artifacts visible to the validator.
 
 After writing `outcome.json`, record its reference and digest in Run. A fresh process calls `validate_outcome`, which reloads Run, WorkOrder, HumanDecision, Applicability, Attempt, report, and evidence from portable refs, recomputes acceptance, and compares it with the persisted Outcome. Do not recover authority from process memory, conversation history, or a host session, and never recreate missing records silently. Harness-specific session history may help locate work product for human-assisted recovery, but must not be required, parsed by the portable core, or treated as proof that an unrecorded effect did not occur.
+
+## Expanded multi-task format
+
+An expanded Run holds a multi-task WorkOrder DAG, one claim and one result per task, an aggregation report, a coordinator gate and a kernel-computed Outcome. Retry, remote effects, review gates, evidence import and production adapters belong to other workstreams. All entry points live in `kapisch_core.multi_task` and take `state_root` positionally and a required keyword `source_root`.
+
+### Routing
+
+`run.json` is immutable and holds exactly `run_id`, `format` (`multi_task_dag_v1`) and `workorder_ref` (`.kapisch/runs/<run_id>/workorders/1.json`). The Run decides the format before any WorkOrder is read: the marker plus a revisioned `workorder_ref` selects expanded validation; a canonical legacy `workorder.json` stays single-task even when the marker is present; a revisioned reference with a missing or wrong marker fails closed. The format is never inferred from WorkOrder shape and never falls back. `validate_dispatch`, `claim_dispatch` and `validate_acceptance` reject expanded Runs; `validate_run` returns the envelope and the head WorkOrder (`None` before revision 1); `validate_outcome` routes expanded Runs to the Outcome rules below. A Run is continued only through an explicit Run reference; the kernel never scans for or allocates a Run. Expanded Runs belong in isolated deterministic or test roots.
+
+### Records
+
+Every record is immutable and published by one helper under the Run lock (`.kapisch/v3/locks/run-<run_id>.lock`). The closed check runs first: once `outcome.json` exists every publication is refused, including a byte-identical retry. While the Run is open, the same canonical bytes are a no-op and different bytes fail. Scratch files `.<name>.<hex>.tmp` are ignored; any other unexpected entry, any symlink and any malformed record fails closed. Validation runs once, inside the lock.
+
+| Path under the Run | Producer call | Slot rule |
+| --- | --- | --- |
+| `run.json` | `create_multi_task_run` | one |
+| `decisions/<decision_id>.json` | `publish_multi_task_decision` | keyed by ID |
+| `applicability/<n>.json` | `publish_multi_task_applicability` | contiguous from 1 |
+| `workorders/<n>.json` | `publish_workorder_revision` | contiguous from 1 |
+| `tasks/<task_id>/claims/1.json` | `claim_task` | one attempt |
+| `tasks/<task_id>/results/1.json` | `record_attempt_result` | one attempt |
+| `aggregations/<n>.json` | `record_aggregation` | contiguous from 1 |
+| `gates/<n>.json` | `record_gate` | sparse, increasing; judges `aggregations/<n>.json` |
+| `outcome.json` | `publish_multi_task_outcome` | one |
+
+`tasks/<task_id>/outputs/<attempt_id>/` is written by the adapter and is not a record. Empty directories left by a crash are ignored.
+
+### WorkOrder revisions
+
+A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the decision and applicability bindings, `subject`, `scope`, `governing_inputs` and non-empty `tasks[]`. Each task has `task_id`, `scope`, `acceptance_criteria`, `required_capabilities`, `depends_on` (declared IDs only, acyclic), `repository_access` (`{mode: read|write}`), `write_targets` (empty for `read`, non-empty for `write`, never under `.kapisch/`; a trailing `/` means a directory), optional reference-only `evidence_inputs`, `scope_result` and `scope_reason`. History is linear and a claimed task is frozen: it either reappears unchanged from the WorkOrder its claim binds or is absent. A new task ID needs no new decision. Removing a task, reintroducing a changed one, changing any field other than `depends_on` or `scope_reason`, or changing `subject` or `scope` needs a new approval decision that no earlier revision binds, with fresh applicability. No task is ever forgotten. Reconstruction replays identity, frozen-task and approval rules on every stored transition, with the same checks as publication, so a history that publication would refuse does not load. It does not re-check governing-input freshness.
+
+### Claim and result
+
+`claim_task` checks, from persisted state: no Outcome, the task is in the head with `scope_result` `in_scope`, the head decision is not superseded, no claim exists, every direct dependency is `eligible` with an accepted result in the latest gate, and the latest gate lists no issue affecting the task or its transitive dependencies. It then checks fresh governing inputs, capabilities, a valid `workspace_id` and occupancy (a write claim is exclusive; read claims share), and a clean workspace for `write` tasks. The claim holds `run_id`, `task_id`, `attempt_seq`, `attempt_id`, `output_ref`, `mode`, `workorder_ref`, `workorder_digest`, `gate_ref`, `gate_digest` (a non-null binding must still name a persisted gate that judges its own report), `workspace_id`, `base_commit` and `capabilities`. Publishing it is the single commit point; a claim without a result keeps the workspace occupied.
+
+`record_attempt_result` takes the adapter's `{status, worker_invoked, reason}` and adds `evidence` (hashed once), `outputs` (write tasks: files and deletions relative to `base_commit`, `.kapisch/` excluded) and `scope_violations`; violations are recorded, never rejected. The kernel trusts the adapter to pass the checkout bound to the claimed `workspace_id`.
+
+### Report, gate and Outcome
+
+A report (`aggregations/<n>.json`) covers every task ID ever published, may lag persisted status but never run ahead of it, and is evidence, not acceptance. A gate judges report `n`, covers its tasks, marks each `eligible`, `ineligible` or `pending`, lists open `issues[]` and may carry `completion`. `eligible` needs a `succeeded` report entry, the persisted result and no scope violations. Admission uses the latest gate; an existing claim keeps the gate it bound. An aggregation `trigger` ref must be spelled inside the Run and resolve inside it, with no symlink out.
+
+`publish_multi_task_outcome` takes no coordinator content. It requires: (1) the latest gate is complete, (2) it judges the latest report, (3) that report is current, (4) every claim has a result, (5) every head task is eligible, (6) no issues, (7) the gate's `decision_set` equals current decisions and the head decision is not superseded, (8) no applicability record newer than the head's. `validate_outcome` recomputes the Outcome from its bound records, re-evaluates conditions 1-8 against current state, rejects later records and does not re-check governing-input freshness.
+
+`multi_task_status` is read-only and never authority. It uses the claim readiness checks and returns per-task state, eligibility and blocking reasons, plus `ready`, `awaiting_aggregation`, `awaiting_gate`, `completion_possible` and `closed`. Cold restart needs no action.
+
+### Machine-checkable multi-task contract
+
+<!-- ws4-multi-task-contract -->
+```json
+{
+  "envelope": {
+    "fields": [
+      "format",
+      "run_id",
+      "workorder_ref"
+    ],
+    "format": "multi_task_dag_v1"
+  },
+  "records": {
+    "run.json": "create_multi_task_run",
+    "decisions/<decision_id>.json": "publish_multi_task_decision",
+    "applicability/<n>.json": "publish_multi_task_applicability",
+    "workorders/<n>.json": "publish_workorder_revision",
+    "tasks/<task_id>/claims/1.json": "claim_task",
+    "tasks/<task_id>/results/1.json": "record_attempt_result",
+    "aggregations/<n>.json": "record_aggregation",
+    "gates/<n>.json": "record_gate",
+    "outcome.json": "publish_multi_task_outcome"
+  },
+  "enums": {
+    "result_status": [
+      "cancelled",
+      "failed",
+      "interrupted",
+      "succeeded"
+    ],
+    "report_status": [
+      "cancelled",
+      "failed",
+      "interrupted",
+      "missing",
+      "not_started",
+      "succeeded"
+    ],
+    "gate_eligibility": [
+      "eligible",
+      "ineligible",
+      "pending"
+    ],
+    "scope_result": [
+      "ambiguous",
+      "in_scope",
+      "out_of_scope"
+    ],
+    "repository_mode": [
+      "read",
+      "write"
+    ]
+  },
+  "diagnostics": {
+    "execution": {
+      "workspace_occupied": "workspace is occupied by an open claim",
+      "dirty_workspace": "write workspace has uncommitted changes",
+      "no_claim": "task has no claim",
+      "workspace_mismatch": "workspace_id does not match the claim",
+      "invalid_attempt_report": "invalid attempt report"
+    },
+    "outputs": {
+      "ancestor_failed": "base_commit is not an ancestor of the workspace HEAD",
+      "git_ancestor_failed": "Git failed while checking the base commit",
+      "git_diff_failed": "Git failed while reading tracked changes",
+      "git_untracked_failed": "Git failed while listing untracked files",
+      "invalid_output_path": "workspace path is not valid UTF-8",
+      "unreadable_file": "cannot read a regular file for hashing",
+      "outside_targets": "output is outside the write targets",
+      "output_symlink": "output is a symlink",
+      "output_special": "output is a special file",
+      "evidence_symlink": "evidence is a symlink",
+      "evidence_special": "evidence is a special file",
+      "evidence_ref": "evidence ref is not portable"
+    },
+    "records": {
+      "duplicate_task": "duplicate task identity",
+      "invalid_run_identity": "invalid Run identity",
+      "run_ref_mismatch": "Run identity and portable reference mismatch",
+      "invalid_format": "invalid expanded Run format",
+      "invalid_envelope": "invalid expanded Run envelope",
+      "invalid_initial_workorder": "invalid initial WorkOrder reference",
+      "expanded_rejected": "expanded Runs require the multi-task API",
+      "workorder_identity_changed": "WorkOrder identity changed between revisions",
+      "decision_reference_mismatch": "decision reference mismatch",
+      "applicability_missing": "decision applicability is missing, stale, or not applicable",
+      "unknown_claim_workorder": "claim binds an unknown WorkOrder",
+      "claimed_task_frozen": "claimed task is frozen",
+      "new_approval_required": "revision requires a new approval decision",
+      "decision_already_bound": "decision is already bound by an earlier revision"
+    },
+    "schema": {
+      "invalid_workorder_fields": "invalid WorkOrder fields",
+      "workorder_run_mismatch": "WorkOrder run mismatch",
+      "workorder_slot_mismatch": "WorkOrder revision does not match its slot",
+      "invalid_tasks": "invalid WorkOrder tasks",
+      "invalid_task_fields": "invalid task fields",
+      "duplicate_task": "duplicate task identity",
+      "duplicate_dependency": "duplicate task dependency",
+      "self_dependency": "task depends on itself",
+      "undeclared_dependency": "undeclared task dependency",
+      "dependency_cycle": "task dependency cycle",
+      "invalid_access": "invalid task repository access",
+      "invalid_targets": "invalid task write targets",
+      "read_with_targets": "read task cannot have write targets",
+      "write_without_targets": "write task requires write targets",
+      "unsafe_target": "invalid task write target",
+      "kapisch_target": "write target is under .kapisch",
+      "invalid_evidence_input": "invalid task evidence input",
+      "invalid_scope_result": "invalid task scope result"
+    },
+    "snapshot": {
+      "invalid_claim": "invalid claim record",
+      "invalid_result": "invalid result record",
+      "invalid_gate": "invalid gate record",
+      "invalid_report": "invalid aggregation report record",
+      "unknown_claim_workorder": "claim binds an unknown WorkOrder"
+    },
+    "status": {
+      "closed": "Run is closed by an Outcome",
+      "not_in_head": "task is not in the head WorkOrder",
+      "not_in_scope": "task is not in scope",
+      "already_claimed": "task already claimed",
+      "predecessor_not_eligible": "predecessor is not eligible",
+      "run_wide_issue": "latest gate lists a run-wide issue",
+      "issue_affects": "latest gate lists an issue affecting",
+      "no_completion": "latest gate does not declare completion",
+      "gate_not_latest_report": "latest gate does not judge the latest report",
+      "report_not_current": "latest report is not current",
+      "claim_without_result": "claim has no result",
+      "claim_for_unpublished_task": "claim belongs to a task that was never published",
+      "head_task_not_eligible": "head task is not eligible",
+      "gate_has_issues": "latest gate lists open issues",
+      "decision_set_stale": "gate decision set differs from the current decisions",
+      "newer_applicability": "an applicability record is newer than the head WorkOrder's"
+    },
+    "store": {
+      "closed": "Run is closed by an Outcome",
+      "different_bytes": "record already exists with different bytes",
+      "missing_run": "Run directory is missing",
+      "unexpected_entry": "unexpected entry in Run directory",
+      "slot_gap": "record slots are not contiguous from 1",
+      "gate_without_report": "gate has no matching aggregation report",
+      "unreadable_target": "record target is unreadable or not a regular file",
+      "persist_failed": "could not persist record",
+      "serialize_failed": "could not serialize record",
+      "not_an_object": "record must be a JSON object",
+      "result_without_claim": "result exists without a claim"
+    }
+  }
+}
+```
+<!-- /ws4-multi-task-contract -->

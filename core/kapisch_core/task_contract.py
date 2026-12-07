@@ -7,6 +7,12 @@ import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ._multi_task_outcome import validate_expanded_outcome
+from ._multi_task_records import (
+    EXPANDED_REJECTED,
+    is_expanded_run,
+    validate_expanded_run,
+)
 from ._task_artifacts import (
     _RUN_ID,
     ContractError,
@@ -80,7 +86,15 @@ def validate_run(
 ) -> dict[str, Any]:
     """Validate Run authority stored in state_root against source_root Git inputs."""
     state, source = _validated_roots(state_root, source_root)
+    run = _load(state, run_ref, run_digest, require_digest=False)
+    if is_expanded_run(run):
+        return validate_expanded_run(state, source, run_ref, run)
     return _validate_run(state, source, run_ref, run_digest)
+
+
+def _reject_expanded(run: dict[str, Any]) -> None:
+    if is_expanded_run(run):
+        raise ContractError(EXPANDED_REJECTED)
 
 
 def _validate_run(
@@ -94,6 +108,7 @@ def _validate_run(
     """Load persisted Run, WorkOrder, and authority evidence from disk."""
     base = state_root
     run = _load(base, run_ref, run_digest, require_digest=False)
+    _reject_expanded(run)
     dispatch_state = run.get("dispatch_state")
     if not isinstance(dispatch_state, str) or dispatch_state not in (
         "ready",
@@ -252,6 +267,7 @@ def validate_dispatch(
     """Validate durable authorization and actual adapter capabilities before start."""
     base, source = _validated_roots(state_root, source_root)
     run = _load(base, run_ref, require_digest=False)
+    _reject_expanded(run)
     run_directory = _run_directory(run, run_ref)
     decision_records = _scan_decisions(base, run_directory)
     records = _validate_run(base, source, run_ref, decision_records=decision_records)
@@ -446,6 +462,9 @@ def validate_outcome(
 ) -> dict[str, Any]:
     """Reconstruct and compare the coordinator-persisted Outcome from artifacts."""
     state, source = _validated_roots(state_root, source_root)
+    envelope = _load(state, run_ref, require_digest=False)
+    if is_expanded_run(envelope):
+        return validate_expanded_outcome(state, source, run_ref, envelope)
     expected = _validate_acceptance(state, source, run_ref, capabilities)
     run = _validate_run(state, source, run_ref)["run"]
     run_directory = "/".join(PurePosixPath(run_ref).parts[:3])

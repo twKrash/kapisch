@@ -205,6 +205,79 @@ class PackageTests(unittest.TestCase):
             },
         )
 
+    def test_ws4_multi_task_contract_block(self) -> None:
+        import json
+        import re
+
+        text = (ROOT / "core/contracts/task-first.md").read_text()
+        blocks = re.findall(
+            r"<!-- ws4-multi-task-contract -->\s*```json\n(.*?)\n```\s*"
+            r"<!-- /ws4-multi-task-contract -->",
+            text,
+            re.DOTALL,
+        )
+        self.assertEqual(len(blocks), 1)
+        contract = json.loads(blocks[0])
+        self.assertEqual(set(contract), {"envelope", "records", "enums", "diagnostics"})
+        # Each task adds the comparison for the constants it creates (V2R-020).
+        from kapisch_core import _multi_task_execution as execution
+        from kapisch_core import _multi_task_outputs as outputs
+        from kapisch_core import _multi_task_records as records
+        from kapisch_core import _multi_task_schema as schema
+        from kapisch_core import _multi_task_snapshot as snapshot
+        from kapisch_core import _multi_task_status as status
+        from kapisch_core import _multi_task_store as store
+        from kapisch_core import multi_task
+
+        self.assertEqual(
+            contract["envelope"],
+            {"fields": sorted(records._ENVELOPE_FIELDS), "format": records.FORMAT},
+        )
+        self.assertEqual(
+            contract["enums"],
+            {
+                "result_status": sorted(snapshot.RESULT_STATUSES),
+                "report_status": contract["enums"]["report_status"],
+                "gate_eligibility": contract["enums"]["gate_eligibility"],
+                "scope_result": sorted(schema.SCOPE_RESULTS),
+                "repository_mode": sorted(schema.REPOSITORY_MODES),
+            },
+        )
+        modules = {
+            "records": records,
+            "schema": schema,
+            "snapshot": snapshot,
+            "store": store,
+            "status": status,
+            "outputs": outputs,
+            "execution": execution,
+        }
+        self.assertEqual(
+            contract["diagnostics"],
+            {
+                label: {
+                    name.lower(): value
+                    for name, value in vars(module).items()
+                    if name.isupper()
+                    and not name.startswith("_")
+                    and isinstance(value, str)
+                    and name != "FORMAT"
+                }
+                for label, module in sorted(modules.items())
+            },
+        )
+        implemented = {
+            "create_multi_task_run",
+            "publish_multi_task_decision",
+            "publish_multi_task_applicability",
+            "publish_workorder_revision",
+            "claim_task",
+            "record_attempt_result",
+        }
+        for producer in contract["records"].values():
+            if producer in implemented:
+                self.assertTrue(callable(getattr(multi_task, producer)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,8 +21,9 @@ from pathlib import Path
 from threading import Event, current_thread
 from unittest import mock
 
-from kapisch_core import task_contract
+from kapisch_core import multi_task, task_contract
 from kapisch_core.task_contract import ContractError
+from multi_task_fixtures import init_repo
 
 _public_validate_run = task_contract.validate_run
 _public_validate_dispatch = task_contract.validate_dispatch
@@ -3793,3 +3794,154 @@ def test_ws2_rl_claim_rechecks_supersession_after_claim(tmp_path):
         )
     assert (tmp_path / RUN_DIR / "dispatch-claim.json").is_file()
     assert json.loads((tmp_path / RUN_REF).read_text())["dispatch_state"] == "claimed"
+
+
+def _expanded_run(tmp_path):
+    root = init_repo(tmp_path / "expanded")
+    return root, multi_task.create_multi_task_run(root, source_root=root)
+
+
+def _rewrite_run(root, run_ref, **changes):
+    path = root / run_ref
+    run = json.loads(path.read_text())
+    run.update(changes)
+    path.write_text(json.dumps(run, sort_keys=True))
+
+
+def test_ws4_expanded_run_validates_to_envelope_and_no_head(tmp_path):
+    root, run_ref = _expanded_run(tmp_path)
+    records = validate_run(root, run_ref)
+    assert records == {
+        "run": {
+            "run_id": run_ref.split("/")[2],
+            "format": "multi_task_dag_v1",
+            "workorder_ref": run_ref.replace("run.json", "workorders/1.json"),
+        },
+        "workorder": None,
+    }
+
+
+def test_ws4_marker_on_canonical_legacy_workorder_stays_single_task(tmp_path):
+    fixture(tmp_path)
+    before = validate_run(tmp_path, RUN_REF)
+    _rewrite_run(tmp_path, RUN_REF, format="multi_task_dag_v1", unknown_field=1)
+    after = validate_run(tmp_path, RUN_REF)
+    assert after["run"] == {
+        **before["run"],
+        "format": "multi_task_dag_v1",
+        "unknown_field": 1,
+    }
+    assert {key: after[key] for key in ("workorder", "decision")} == {
+        key: before[key] for key in ("workorder", "decision")
+    }
+
+
+@_params(
+    "changes", [{"format": "multi_task_dag_v2"}, {"format": None}, {"remove": True}]
+)
+def test_ws4_revisioned_ref_without_exact_marker_fails_closed(tmp_path, changes):
+    root, run_ref = _expanded_run(tmp_path)
+    if changes.get("remove"):
+        run = json.loads((root / run_ref).read_text())
+        del run["format"]
+        (root / run_ref).write_text(json.dumps(run, sort_keys=True))
+    else:
+        _rewrite_run(root, run_ref, **changes)
+    with _raises(ContractError, match="^invalid expanded Run format$"):
+        validate_run(root, run_ref)
+
+
+@_params(
+    ("field", "value", "message"),
+    [
+        ("dispatch_state", "ready", "^invalid expanded Run envelope$"),
+        ("workorder_ref", "workorders/2.json", "^invalid initial WorkOrder reference$"),
+    ],
+)
+def test_ws4_selected_expanded_format_never_falls_back_to_legacy(
+    tmp_path, field, value, message
+):
+    root, run_ref = _expanded_run(tmp_path)
+    if field == "workorder_ref":
+        value = run_ref.replace("run.json", value)
+    _rewrite_run(root, run_ref, **{field: value})
+    with _raises(ContractError, match=message):
+        validate_run(root, run_ref)
+
+
+def test_ws4_workorder_shape_alone_never_selects_expanded_format(tmp_path):
+    fixture(tmp_path)
+    work_path = tmp_path / RUN_DIR / "workorder.json"
+    work = json.loads(work_path.read_text())
+    work["tasks"] = [work.pop("task")]
+    work_path.write_text(json.dumps(work, sort_keys=True))
+    run = json.loads((tmp_path / RUN_REF).read_text())
+    run["workorder_digest"] = hashlib.sha256(work_path.read_bytes()).hexdigest()
+    (tmp_path / RUN_REF).write_text(json.dumps(run, sort_keys=True))
+    with _raises(ContractError, match="^work order must contain exactly one task$"):
+        validate_run(tmp_path, RUN_REF)
+
+
+def test_ws4_legacy_entry_points_reject_expanded_runs(tmp_path):
+    root, run_ref = _expanded_run(tmp_path)
+    capabilities = {"write": {"status": "supported", "reason": "available"}}
+    calls = (
+        lambda: _validate_dispatch(
+            root,
+            run_ref,
+            capabilities=capabilities,
+            canonical_implementer_available=True,
+        ),
+        lambda: _claim_dispatch(
+            root,
+            run_ref,
+            capabilities=capabilities,
+            canonical_implementer_available=True,
+        ),
+        lambda: validate_acceptance(root, run_ref, capabilities=capabilities),
+    )
+    for call in calls:
+        with _raises(ContractError, match="^expanded Runs require the multi-task API$"):
+            call()
+
+
+def test_legacy_run_record_must_be_a_readable_regular_file(tmp_path):
+    fixture(tmp_path)
+    expected = validate_run(tmp_path, RUN_REF)
+    run_json = tmp_path / RUN_REF
+    copy = tmp_path / "copy.json"
+    copy.write_bytes(run_json.read_bytes())
+    run_json.unlink()
+    run_json.symlink_to(copy)  # a symlink to a regular file stays supported
+    assert validate_run(tmp_path, RUN_REF) == expected
+    run_json.unlink()
+    for make in (lambda: None, run_json.mkdir, lambda: os.mkfifo(run_json)):
+        make()
+        code = (
+            "import sys\nfrom kapisch_core import task_contract\n"
+            "try:\n    task_contract.validate_run(sys.argv[1], sys.argv[2],"
+            " source_root=sys.argv[1])\nexcept task_contract.ContractError as e:\n"
+            "    print(e)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path), RUN_REF],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(Path(task_contract.__file__).parent.parent),
+            },
+        )
+        assert done.stdout.strip() == f"unreadable artifact: {RUN_REF}", done
+        if run_json.is_dir():
+            run_json.rmdir()
+        elif run_json.exists():
+            run_json.unlink()
+
+
+def test_legacy_stat_failure_stays_a_contract_error(tmp_path):
+    fixture(tmp_path)
+    with mock.patch.object(Path, "is_file", side_effect=PermissionError):
+        with _raises(ContractError, match="^unreadable artifact: "):
+            validate_run(tmp_path, RUN_REF)
