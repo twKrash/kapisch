@@ -1,6 +1,6 @@
 # WS-4 Multi-task WorkOrders — Simplified Design (v2)
 
-Date: 2026-12-03 (revision 5: centralizes authorization and defines final document review)
+Date: 2026-12-03 (revision 6: replays revision rules on stored history; binds claim gates and trigger refs)
 
 This document supersedes the [2026-11-10 WS-4 design](2026-11-10-ws-4-multi-task-evidence-design-proposal.md)
 from PR #87 for the v2 worktree.
@@ -237,6 +237,14 @@ that does not change their behavior, and call that helper from both formats.
 5. **No task is ever forgotten.** Every task ID that appeared in any revision stays in
    final accounting. Reintroducing an ID does not reset its claim or result.
 
+**Stored history.** Reconstruction applies rules 1, 2 and 4 again to every stored
+transition, with the same checks publication uses, so a history that publication would
+refuse does not load (status, claim, result, gate and Outcome all refuse it). Rule 2 is
+judged against each claim's own bound WorkOrder: in later revisions the claimed task is
+byte-equal to that entry or absent. Reconstruction does not re-check governing-input
+freshness and adds no `parent_digest`. The replay is one pass over the stored entries
+and writes nothing.
+
 ### 4.3 Claim `tasks/<task_id>/claims/1.json`
 
 `claim_task(state_root, run_ref, task_id, *, source_root, workspace_id, capabilities)`
@@ -276,7 +284,8 @@ specific message and persists nothing.
 - `mode`
 - `workorder_ref`, `workorder_digest`
 - `gate_ref`, `gate_digest`: the latest gate, or `null` only if no gate exists yet
-  (V2R-015)
+  (V2R-015). A non-null binding must keep naming a persisted gate, byte for byte, that
+  still judges its own report; otherwise the claim is invalid.
 - `workspace_id`
 - `base_commit`: HEAD of `source_root`
 - `capabilities`
@@ -352,7 +361,8 @@ results (AC3).
 - `run_id`
 - `sequence: n`
 - `workorder_ref`, `workorder_digest`: the head at publication
-- `trigger`: free text, plus an optional `{ref, digest}`
+- `trigger`: free text, plus an optional `{ref, digest}`. The `ref` is spelled inside
+  this Run and resolves inside it; a symlink out of the Run is refused.
 - `tasks[]`: one entry for **every task ID that appeared in any revision**
 - `contradictions[]`, `unresolved_questions[]`: lists of strings
 
