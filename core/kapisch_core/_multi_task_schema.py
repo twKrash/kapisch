@@ -11,6 +11,8 @@ from ._task_governing_inputs import _validated_governing_inputs
 
 SCOPE_RESULTS = ("in_scope", "out_of_scope", "ambiguous")
 REPOSITORY_MODES = ("read", "write")
+# Required on every expanded-Run claim; the kernel adds it, a WorkOrder never names it.
+_LOCAL_EXECUTION_ONLY = "local_execution_only"
 
 INVALID_WORKORDER_FIELDS = "invalid WorkOrder fields"
 WORKORDER_RUN_MISMATCH = "WorkOrder run mismatch"

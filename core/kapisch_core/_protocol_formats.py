@@ -48,6 +48,16 @@ def is_sha256_digest(value: object) -> bool:
     return isinstance(value, str) and _SHA256_DIGEST.fullmatch(value) is not None
 
 
+def is_capability_supported(value: object) -> bool:
+    """An adapter capability entry that is ``supported`` and says why."""
+    return (
+        isinstance(value, dict)
+        and value.get("status") == "supported"
+        and isinstance(value.get("reason"), str)
+        and bool(value["reason"].strip())
+    )
+
+
 def is_rfc3339_timestamp(value: object) -> bool:
     if not isinstance(value, str) or not _RFC3339_SHAPE.fullmatch(value):
         return False

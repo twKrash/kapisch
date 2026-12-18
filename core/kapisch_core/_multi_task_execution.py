@@ -14,7 +14,7 @@ from ._multi_task_outputs import (
     workspace_outputs,
 )
 from ._multi_task_records import open_run
-from ._multi_task_schema import task_entries
+from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, task_entries
 from ._multi_task_snapshot import (
     RESULT_STATUSES,
     claimed_task,
@@ -33,7 +33,7 @@ from ._task_governing_inputs import _git, _validate_governing_inputs
 from .task_contract import _validate_capabilities
 
 WORKSPACE_OCCUPIED = "workspace is occupied by an open claim"
-DIRTY_WORKSPACE = "write workspace has uncommitted changes"
+DIRTY_WORKSPACE = "workspace has uncommitted changes"
 NO_CLAIM = "task has no claim"
 WORKSPACE_MISMATCH = "workspace_id does not match the claim"
 INVALID_ATTEMPT_REPORT = "invalid attempt report"
@@ -66,6 +66,13 @@ def claim_task(
 ) -> Stored:
     """Start the task's one attempt; the published claim is the commit point."""
     run = open_run(state_root, run_ref, source_root)
+    # Own the validated declaration: the caller's mapping may change before publish.
+    # Two levels only, so a malformed value cannot raise from the copy itself.
+    if isinstance(capabilities, dict):
+        capabilities = {
+            name: dict(entry) if isinstance(entry, dict) else entry
+            for name, entry in capabilities.items()
+        }
     with open_for_write(run):
         snap = load_snapshot(run)
         if reasons := readiness_reasons(snap, task_id):
@@ -74,14 +81,22 @@ def claim_task(
         assert head is not None  # readiness refuses a task without a head WorkOrder
         task = task_entries(head.record)[task_id]
         _validate_governing_inputs(run.source, head.record["governing_inputs"])
-        _validate_capabilities(task, capabilities)
+        _validate_capabilities(
+            {
+                "required_capabilities": [
+                    *task["required_capabilities"],
+                    _LOCAL_EXECUTION_ONLY,
+                ]
+            },
+            capabilities,
+        )
         _required_id({"id": workspace_id}, "id", "workspace identity")
         mode = task["repository_access"]["mode"]
         _check_occupancy(snap.history.tasks, workspace_id, mode)
         base_commit = _git(run.source, "rev-parse", "HEAD")
-        if mode == "write" and (
-            workspace_changes(run.source, base_commit) or has_staged_changes(run.source)
-        ):
+        # A clean checkout makes the commit stand for the Git baseline (tracked and
+        # non-ignored files), for read and write tasks; other inputs are not covered.
+        if workspace_changes(run.source, base_commit) or has_staged_changes(run.source):
             raise ContractError(DIRTY_WORKSPACE)
         attempt_id = str(uuid.uuid4())
         claim = {

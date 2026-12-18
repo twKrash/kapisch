@@ -255,7 +255,7 @@ class StagedAndLayoutTests(FailClosedCase):
         target.write_text(original + "changed\n")
         git(self.root, "add", str(target))
         target.write_text(original)
-        self.refuses("write workspace has uncommitted changes", self.claim, "W")
+        self.refuses("workspace has uncommitted changes", self.claim, "W")
         self.assertFalse((self.run_dir / "tasks/W/claims/1.json").exists())
 
     def test_a_non_string_attempt_status_is_a_contract_error(self) -> None:

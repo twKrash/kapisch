@@ -21,7 +21,7 @@ from kapisch_core import multi_task
 
 CAPABILITIES = {
     name: {"status": "supported", "reason": "fixture adapter"}
-    for name in ("read", "write")
+    for name in ("read", "write", "local_execution_only")
 }
 
 

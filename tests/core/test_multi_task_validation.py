@@ -17,6 +17,7 @@ from kapisch_core._multi_task_snapshot import load_snapshot
 from kapisch_core._multi_task_status import NO_COMPLETION, completion_failure
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
+    CAPABILITIES,
     MultiTaskCase,
     gate_task,
     task,
@@ -494,6 +495,24 @@ class ClaimRecordTests(ValidationCase):
             {"base_commit": 5},
             {"base_commit": "abc"},
             {"base_commit": "g" * 40},
+            {"capabilities": {}},
+            {
+                "capabilities": {
+                    name: entry
+                    for name, entry in CAPABILITIES.items()
+                    if name != "local_execution_only"
+                }
+            },
+            *(
+                {"capabilities": {**CAPABILITIES, "local_execution_only": declared}}
+                for declared in (
+                    "supported",
+                    {"status": "unsupported", "reason": "r"},
+                    {"status": "supported", "reason": " "},
+                    {"status": "supported", "reason": 7},
+                    {"status": "supported"},
+                )
+            ),
         ):
             with self.subTest(changes=changes):
                 self.rewrite("tasks/A/claims/1.json", **changes)

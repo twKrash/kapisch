@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ from unittest import mock
 
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
+    CAPABILITIES,
     MultiTaskCase,
     gate_task,
     git,
@@ -21,6 +23,9 @@ from multi_task_fixtures import (
 )
 
 OCCUPIED = "workspace is occupied by an open claim"
+DIRTY = "workspace has uncommitted changes"
+LOCAL = "local_execution_only"
+ADAPTER_DECLARATION = {"status": "supported", "reason": "fixture adapter"}
 NOT_IN_HEAD = "task is not in the head WorkOrder"
 ALREADY_CLAIMED = "task already claimed"
 RUN_WIDE = "latest gate lists a run-wide issue"
@@ -208,6 +213,53 @@ class ReadinessTests(ExecutionCase):
             "required capability not supported: read", self.claim, "A", capabilities={}
         )
 
+    def test_every_claim_needs_a_valid_local_execution_declaration(self) -> None:
+        """The kernel adds the requirement; the WorkOrder never has to name it."""
+        others = {n: c for n, c in CAPABILITIES.items() if n != LOCAL}
+        nested: Any = []
+        for _ in range(2000):  # deeper than deepcopy's recursion limit
+            nested = [nested]
+        for label, capability in (
+            ("missing", None),
+            ("non-string reason", {"status": "supported", "reason": 7}),
+            ("deeply nested reason", {"status": "supported", "reason": nested}),
+            ("unsupported", {"status": "unsupported", "reason": "adapter"}),
+            ("blank reason", {"status": "supported", "reason": "  "}),
+            ("no reason", {"status": "supported"}),
+            ("not an object", "supported"),
+        ):
+            capabilities = (
+                others if capability is None else {**others, LOCAL: capability}
+            )
+            for task_id in ("A", "W"):  # a read claim and a write claim
+                with self.subTest(label, task_id=task_id):
+                    self.refuses(
+                        f"required capability not supported: {LOCAL}",
+                        self.claim,
+                        task_id,
+                        capabilities=capabilities,
+                    )
+        for task_id in ("A", "W"):
+            self.claim(task_id, f"ws-{task_id}")
+            record = self.stored(f"tasks/{task_id}/claims/1.json").record
+            self.assertEqual(record["capabilities"][LOCAL], ADAPTER_DECLARATION)
+
+    def test_the_published_claim_keeps_the_declaration_that_was_validated(self) -> None:
+        capabilities = copy.deepcopy(CAPABILITIES)
+
+        def change_declaration(*_args: Any) -> list[str]:
+            capabilities[LOCAL]["reason"] = ""  # the caller's mapping changes mid-call
+            return []
+
+        with mock.patch(
+            "kapisch_core._multi_task_execution.workspace_changes",
+            side_effect=change_declaration,
+        ):
+            self.claim("A", capabilities=capabilities)
+        record = self.stored("tasks/A/claims/1.json").record
+        self.assertEqual(record["capabilities"][LOCAL], ADAPTER_DECLARATION)
+        self.assertTrue(self.status())
+
     def test_invalid_workspace_id(self) -> None:
         for workspace in ("../x", "", "/abs", "a b"):
             with self.subTest(workspace=workspace):
@@ -218,15 +270,29 @@ class ReadinessTests(ExecutionCase):
                     workspace_id=workspace,
                 )
 
-    def test_dirty_write_workspace_but_not_kapisch_changes(self) -> None:
+    def test_dirty_workspace_but_not_kapisch_changes(self) -> None:
         (self.root / "scratch.txt").write_text("x\n")
-        self.refuses("write workspace has uncommitted changes", self.claim, "W")
+        self.refuses(DIRTY, self.claim, "W")
         (self.root / "scratch.txt").unlink()
         (self.root / "src/existing.py").write_text("changed\n")
-        self.refuses("write workspace has uncommitted changes", self.claim, "W")
-        self.assertEqual(self.claim("A", "ws-2").record["mode"], "read")
+        self.refuses(DIRTY, self.claim, "W")
         git(self.root, "checkout", "--", "src/existing.py")
         self.assertEqual(self.claim("W").record["mode"], "write")
+
+    def test_a_dirty_checkout_refuses_a_read_claim(self) -> None:
+        """Same commit means same bytes only when the checkout is clean (WS-5 j)."""
+        existing = self.root / "src/existing.py"
+        original = existing.read_text()
+        (self.root / "scratch.txt").write_text("x\n")
+        self.refuses(DIRTY, self.claim, "A")
+        (self.root / "scratch.txt").unlink()
+        existing.write_text("changed\n")
+        self.refuses(DIRTY, self.claim, "A")
+        git(self.root, "add", "src/existing.py")
+        existing.write_text(original)
+        self.refuses(DIRTY, self.claim, "A")  # staged, then restored
+        git(self.root, "reset", "-q")
+        self.assertEqual(self.claim("A").record["mode"], "read")
 
     def test_occupancy(self) -> None:
         self.claim("W", "ws-1")

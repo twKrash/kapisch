@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._multi_task_records import UNKNOWN_CLAIM_WORKORDER, History, load_history
-from ._multi_task_schema import REPOSITORY_MODES, task_entries
+from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, REPOSITORY_MODES, task_entries
 from ._multi_task_store import (
     RunPaths,
     Stored,
@@ -15,6 +15,7 @@ from ._multi_task_store import (
     load_numbered,
     slot_number,
 )
+from ._protocol_formats import is_capability_supported
 from ._task_artifacts import _RUN_ID, ContractError
 
 RESULT_STATUSES = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -92,6 +93,7 @@ def _valid_claim(run: RunPaths, task_id: str, claim: dict[str, Any]) -> bool:
         )
         and _is_commit(claim["base_commit"])
         and isinstance(claim["capabilities"], dict)
+        and is_capability_supported(claim["capabilities"].get(_LOCAL_EXECUTION_ONLY))
     )
 
 
