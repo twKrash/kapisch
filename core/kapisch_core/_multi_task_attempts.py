@@ -126,13 +126,23 @@ def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) 
     )
 
 
-def _valid_result(claim: Stored, result: Stored, task_id: str, slot: int) -> bool:
-    """A result names its own task and attempt and the exact claim it ends."""
-    record, claimed = result.record, claim.record
-    status = record.get("status")
+def valid_report(record: dict[str, Any]) -> bool:
+    """The adapter's report fields: one rule for recording a result and reading it back."""
+    status, reason = record.get("status"), record.get("reason")
     return (
         isinstance(status, str)
         and status in RESULT_STATUSES
+        and type(record.get("worker_invoked")) is bool
+        and isinstance(reason, str)
+        and bool(reason.strip())
+    )
+
+
+def _valid_result(claim: Stored, result: Stored, task_id: str, slot: int) -> bool:
+    """A result names its own task and attempt and the exact claim it ends."""
+    record, claimed = result.record, claim.record
+    return (
+        valid_report(record)
         and isinstance(record.get("evidence"), list)
         and isinstance(record.get("scope_violations"), list)
         and record.get("task_id") == task_id

@@ -31,9 +31,12 @@ SHA = "a" * 64
 class ChainCase(MultiTaskCase):
     gate_digest = SHA
 
+    def workorder_tasks(self) -> list[dict[str, Any]]:
+        return [task("A"), task("B")]
+
     def setUp(self) -> None:
         super().setUp()
-        self.start([task("A"), task("B")])
+        self.start(self.workorder_tasks())
         self.paths = RunPaths(self.root, self.root, self.run_id)
         self.revision = self.stored("workorders/1.json")
         self.base = git(self.root, "rev-parse", "HEAD")
@@ -222,6 +225,10 @@ class ClaimShapeTests(ChainCase):
             ("another attempt", {"attempt_id": new_attempt_id()}),
             ("another claim", {"claim_digest": SHA}),
             ("unknown status", {"status": "bogus"}),
+            ("numeric worker flag", {"worker_invoked": 1}),
+            ("no worker flag", {"worker_invoked": None}),
+            ("blank reason", {"reason": " "}),
+            ("no reason", {"reason": None}),
         ):
             with self.subTest(label):
                 self.attempt("A", 1, "failed", result=result)
@@ -405,7 +412,9 @@ class UniquenessTests(ChainCase):
 
 
 class InterimGuardTests(ChainCase):
-    """A valid chain longer than one is refused by every consumer, with no writes."""
+    """A valid chain longer than one is refused, with no writes, by every consumer
+    except result recording, which names its attempt (see test_multi_task_result_attempts).
+    """
 
     def setUp(self) -> None:
         super().setUp()
@@ -431,9 +440,6 @@ class InterimGuardTests(ChainCase):
 
     def test_a_claim_on_another_task_is_refused(self) -> None:
         self.assert_refused(self.claim, "B")
-
-    def test_a_result_is_refused(self) -> None:
-        self.assert_refused(self.finish, "A")
 
     def test_a_revision_is_refused(self) -> None:
         decision = self.stored("decisions/d1.json")

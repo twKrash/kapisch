@@ -198,11 +198,11 @@ A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the 
 
 `claim_task` checks, from persisted state: no Outcome, the task is in the head with `scope_result` `in_scope`, the head decision is not superseded, no claim exists, every direct dependency is `eligible` with an accepted result in the latest gate, and the latest gate lists no issue affecting the task or its transitive dependencies. It then checks fresh governing inputs, capabilities, a valid `workspace_id` and occupancy (a write claim is exclusive; read claims share), and a clean workspace for every claim, read or write (no tracked, non-ignored untracked or staged change outside `.kapisch/`), so that the commit stands for the Git baseline only: tracked and non-ignored files under the repository `.gitignore` rules. Ignored files, submodule contents, checkout transformations of tracked files and other task-readable inputs are not covered unless bound as governing inputs. Every claim must also carry `local_execution_only` in `capabilities`, declared `supported` with a non-blank reason by the adapter: the kernel adds it to the task's `required_capabilities`, a WorkOrder never names it, and a stored claim without it is invalid on restart. It is an adapter assertion about that attempt's execution restriction; WS-5 does not enforce it. The claim holds `run_id`, `task_id`, `attempt_seq`, `attempt_id`, `output_ref`, `mode`, `workorder_ref`, `workorder_digest`, `gate_ref`, `gate_digest` (a non-null binding must still name a persisted gate that judges its own report), `workspace_id`, `base_commit` and `capabilities`. Publishing it is the single commit point; a claim without a result keeps the workspace occupied.
 
-`record_attempt_result` takes the adapter's `{status, worker_invoked, reason}` and adds `evidence` (hashed once), `outputs` (write tasks: files and deletions relative to `base_commit`, `.kapisch/` excluded) and `scope_violations`; violations are recorded, never rejected. The kernel trusts the adapter to pass the checkout bound to the claimed `workspace_id`.
+`record_attempt_result` takes the adapter's `{status, worker_invoked, reason}` and the exact `claim_ref` and `claim_digest` of the attempt it ends, and adds `evidence` (hashed once), `outputs` (write tasks: files and deletions relative to `base_commit`, `.kapisch/` excluded) and `scope_violations`; violations are recorded, never rejected. The binding and the claimed `workspace_id` are checked before anything is collected; a binding that names no attempt of the task is refused, and a report is never resolved to the latest attempt. For the latest attempt an identical replay is a no-op and changed evidence conflicts. For an earlier attempt the call only acknowledges: the report fields must equal the stored result, which is returned unchanged, otherwise the call is refused; evidence and outputs are never recollected. The kernel trusts the adapter to pass the checkout bound to the claimed `workspace_id`.
 
 ### Attempt chains
 
-A task has at most three attempts (`MAX_ATTEMPTS`, counting every published claim, never reset by removing and reintroducing the task). `claims/<n>.json` and `results/<n>.json` are contiguous from 1, a result needs its claim and only the last claim may lack a result. `claim_task` publishes slot 1 and `record_attempt_result` its result; the retry transition that publishes later slots is a later WS-5 slice, so slots 2 and 3 exist today only in hand-built test fixtures and are not yet advertised in the machine-checkable producer map below.
+A task has at most three attempts (`MAX_ATTEMPTS`, counting every published claim, never reset by removing and reintroducing the task). `claims/<n>.json` and `results/<n>.json` are contiguous from 1, a result needs its claim and only the last claim may lack a result. `claim_task` publishes slot 1 and `record_attempt_result` ends the named attempt in its own slot; the retry transition that publishes later slots is a later WS-5 slice, so slots 2 and 3 exist today only in hand-built test fixtures and are not yet advertised in the machine-checkable producer map below.
 
 Every read of the Run history (status, claims, results, revisions, `validate_run`, Outcome) validates every attempt from persisted records alone. Per attempt, in order:
 
@@ -210,7 +210,7 @@ Every read of the Run history (status, claims, results, revisions, `validate_run
 2. **Successor:** the preceding result is `failed` or `interrupted` (never `succeeded`, `cancelled` or missing); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease.
 3. **Result:** own task, attempt, sequence and the exact ref and digest of its claim.
 
-The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Until the consumers understand more than one attempt, a structurally valid history with a second claim is refused by every reader with `multiple attempts per task are not supported yet`, after validation and before any write.
+The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Until the consumers understand more than one attempt, a structurally valid history with a second claim is refused by every reader except result recording with `multiple attempts per task are not supported yet`, after validation and before any write. Result recording names its attempt, so it accepts such a history.
 
 ### Report, gate and Outcome
 
@@ -292,7 +292,9 @@ A report (`aggregations/<n>.json`) covers every task ID ever published, may lag 
       "dirty_workspace": "workspace has uncommitted changes",
       "no_claim": "task has no claim",
       "workspace_mismatch": "workspace_id does not match the claim",
-      "invalid_attempt_report": "invalid attempt report"
+      "invalid_attempt_report": "invalid attempt report",
+      "unknown_attempt": "claim binding does not name an attempt of the task",
+      "result_conflict": "report conflicts with the recorded result"
     },
     "outputs": {
       "ancestor_failed": "base_commit is not an ancestor of the workspace HEAD",

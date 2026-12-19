@@ -382,7 +382,11 @@ class ResultTests(ExecutionCase):
     ) -> None:
         with self.assertRaisesRegex(ContractError, f"^{re.escape(message)}$"):
             self.api(
-                "record_attempt_result", task_id, report, workspace_id=workspace_id
+                "record_attempt_result",
+                task_id,
+                report,
+                workspace_id=workspace_id,
+                **self.claim_binding(task_id),
             )
         self.assertFalse((self.run_dir / "tasks" / task_id / "results").exists())
 

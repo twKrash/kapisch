@@ -205,6 +205,19 @@ class MultiTaskCase(RepoTestCase):
         kwargs.setdefault("capabilities", CAPABILITIES)
         return self.api("claim_task", task_id, workspace_id=workspace_id, **kwargs)
 
+    def claim_binding(self, task_id: str) -> dict[str, str]:
+        """The ref and digest of the newest claim on disk, as its claimer holds them.
+
+        Before any claim the binding is a placeholder: the call refuses on the
+        missing claim before it reads the binding.
+        """
+        claims = self.run_dir / "tasks" / task_id / "claims"
+        newest = max(claims.glob("*.json"), key=lambda p: int(p.stem), default=None)
+        if newest is None:
+            return {"claim_ref": "missing", "claim_digest": "0" * 64}
+        stored = self.stored(f"tasks/{task_id}/claims/{newest.name}")
+        return {"claim_ref": stored.ref, "claim_digest": stored.digest}
+
     def finish(
         self,
         task_id: str,
@@ -219,7 +232,11 @@ class MultiTaskCase(RepoTestCase):
             **report,
         }
         return self.api(
-            "record_attempt_result", task_id, report, workspace_id=workspace_id
+            "record_attempt_result",
+            task_id,
+            report,
+            workspace_id=workspace_id,
+            **self.claim_binding(task_id),
         )
 
     def status(self) -> dict[str, Any]:

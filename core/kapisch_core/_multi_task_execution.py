@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ._multi_task_attempts import RESULT_STATUSES, claimed_task, new_attempt_id
+from ._multi_task_attempts import claimed_task, new_attempt_id, valid_report
 from ._multi_task_outputs import (
     collect_evidence,
     has_staged_changes,
@@ -18,6 +18,7 @@ from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, task_entries
 from ._multi_task_snapshot import load_snapshot
 from ._multi_task_status import readiness_reasons
 from ._multi_task_store import (
+    Attempt,
     Stored,
     TaskRecords,
     open_for_write,
@@ -33,6 +34,8 @@ DIRTY_WORKSPACE = "workspace has uncommitted changes"
 NO_CLAIM = "task has no claim"
 WORKSPACE_MISMATCH = "workspace_id does not match the claim"
 INVALID_ATTEMPT_REPORT = "invalid attempt report"
+UNKNOWN_ATTEMPT = "claim binding does not name an attempt of the task"
+RESULT_CONFLICT = "report conflicts with the recorded result"
 
 _REPORT_FIELDS = frozenset({"status", "worker_invoked", "reason"})
 
@@ -115,18 +118,36 @@ def claim_task(
 
 
 def _checked_report(report: Any) -> dict[str, Any]:
-    report = require_object(report)
-    reason = report.get("reason")
-    if (
-        set(report) != _REPORT_FIELDS
-        or not isinstance(report["status"], str)
-        or report["status"] not in RESULT_STATUSES
-        or type(report["worker_invoked"]) is not bool
-        or not isinstance(reason, str)
-        or not reason.strip()
-    ):
+    # Own the validated report: the caller's mapping may change before publish.
+    report = dict(require_object(report))
+    if set(report) != _REPORT_FIELDS or not valid_report(report):
         raise ContractError(INVALID_ATTEMPT_REPORT)
     return report
+
+
+def _named_attempt(
+    records: TaskRecords, claim_ref: Any, claim_digest: Any
+) -> tuple[int, Attempt]:
+    """The attempt whose claim is exactly this ref and digest, with its slot.
+
+    A report never resolves to the latest attempt by default.
+    """
+    # Exact built-in strings: a subclass could override equality and match any claim.
+    if type(claim_ref) is str and type(claim_digest) is str:
+        for slot, attempt in enumerate(records.attempts, start=1):
+            if (attempt.claim.ref, attempt.claim.digest) == (claim_ref, claim_digest):
+                return slot, attempt
+    raise ContractError(UNKNOWN_ATTEMPT)
+
+
+def _acknowledge(attempt: Attempt, report: dict[str, Any]) -> Stored:
+    """A report for an already-ended earlier attempt: equal to the record, or refused."""
+    stored = attempt.result
+    # The chain validator requires a result before any successor claim.
+    assert stored is not None
+    if {field: stored.record[field] for field in _REPORT_FIELDS} != report:
+        raise ContractError(RESULT_CONFLICT)
+    return stored
 
 
 def record_attempt_result(
@@ -137,25 +158,35 @@ def record_attempt_result(
     *,
     source_root: str | Path,
     workspace_id: str,
+    claim_ref: str,
+    claim_digest: str,
 ) -> Stored:
-    """End the task's attempt with the adapter's report plus kernel-computed facts."""
+    """End the named attempt with the adapter's report plus kernel-computed facts.
+
+    The claim binding is checked before anything is collected. For an attempt that
+    is not the latest the call only acknowledges the stored result: nothing is
+    recollected, so a stale call cannot record a later attempt's workspace facts.
+    """
     run = open_run(state_root, run_ref, source_root)
     with open_for_write(run):
         report = _checked_report(report)
-        snap = load_snapshot(run)
+        snap = load_snapshot(run, allow_retries=True)
         records = snap.history.tasks.get(task_id) if isinstance(task_id, str) else None
         if records is None or records.tip is None:
             raise ContractError(NO_CLAIM)
-        claim = records.tip.claim
+        slot, attempt = _named_attempt(records, claim_ref, claim_digest)
+        claim = attempt.claim
         if workspace_id != claim.record["workspace_id"]:
             raise ContractError(WORKSPACE_MISMATCH)
+        if slot < len(records.attempts):
+            return _acknowledge(attempt, report)
         evidence, violations = collect_evidence(
             run.state / claim.record["output_ref"], claim.record["output_ref"]
         )
         result: dict[str, Any] = {
             "run_id": run.run_id,
             "task_id": task_id,
-            "attempt_seq": 1,
+            "attempt_seq": slot,
             "attempt_id": claim.record["attempt_id"],
             "claim_ref": claim.ref,
             "claim_digest": claim.digest,
@@ -171,4 +202,4 @@ def record_attempt_result(
             )
             violations = bad_outputs + violations
         result["scope_violations"] = violations
-        return publish(run, f"tasks/{task_id}/results/1.json", result)
+        return publish(run, f"tasks/{task_id}/results/{slot}.json", result)

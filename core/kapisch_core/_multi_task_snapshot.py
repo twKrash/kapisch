@@ -133,9 +133,13 @@ def _check_latest_gate(gate: Stored, reports: list[Stored], history: History) ->
             raise ContractError(INVALID_GATE)
 
 
-def load_snapshot(run: RunPaths) -> Snapshot:
-    """Read and shape-check the records status depends on; fail closed."""
-    history = load_history(run)
+def load_snapshot(run: RunPaths, *, allow_retries: bool = False) -> Snapshot:
+    """Read and shape-check the records status depends on; fail closed.
+
+    ``allow_retries`` lifts the interim single-attempt boundary for a consumer that
+    names its attempt explicitly.
+    """
+    history = load_history(run, allow_retries=allow_retries)
     reports = load_numbered(run, "aggregations")
     gates = load_gates(run)
     _check_claim_gates(history, reports, gates)

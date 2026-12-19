@@ -680,7 +680,7 @@ class ClosedRunTests(OutcomeCase):
             "result": (
                 "record_attempt_result",
                 ("A", result),
-                {"workspace_id": "ws-A"},
+                {"workspace_id": "ws-A", **self.claim_binding("A")},
             ),
             "aggregation": ("record_aggregation", (report,), {}),
             "gate": ("record_gate", (gate,), {}),

@@ -137,7 +137,7 @@ def decision_records(run: RunPaths) -> dict[str, _DecisionRecord]:
     return records
 
 
-def load_history(run: RunPaths) -> History:
+def load_history(run: RunPaths, *, allow_retries: bool = False) -> History:
     revisions = load_numbered(run, "workorders")
     for stored in revisions:
         validate_workorder_shape(stored.record, run.run_id, slot_number(stored))
@@ -162,7 +162,8 @@ def load_history(run: RunPaths) -> History:
     # accept a history that publication would have refused.
     if revisions:
         _check_stored_transitions(revisions, history.tasks)
-    require_single_attempts(history.tasks)
+    if not allow_retries:
+        require_single_attempts(history.tasks)
     return history
 
 
