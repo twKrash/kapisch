@@ -1,0 +1,249 @@
+"""Attempt chains: every claim and result of a task, judged from persisted values.
+
+Layering: this module sits above the store and the schema and below the records
+module. It reads no Git, report or gate; a claim's gate binding is checked here only
+for shape and order, and the snapshot resolves it against the persisted gates.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any
+
+from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, REPOSITORY_MODES, task_entries
+from ._multi_task_store import Attempt, RunPaths, Stored, TaskRecords, slot_number
+from ._protocol_formats import is_capability_supported, is_sha256_digest
+from ._task_artifacts import ContractError
+
+RESULT_STATUSES = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
+# Only these may be followed by a retry. A cancelled attempt is never retried: the
+# kernel cannot tell an operator stop from an adapter cancel.
+RETRYABLE_STATUSES = frozenset({"failed", "interrupted"})
+# Total attempts per task, counting every published claim. Not stored in the Run.
+MAX_ATTEMPTS = 3
+
+INVALID_CLAIM = "invalid claim record"
+INVALID_RESULT = "invalid result record"
+UNKNOWN_CLAIM_WORKORDER = "claim binds an unknown WorkOrder"
+ATTEMPT_LIMIT = "attempt limit exceeded"
+NOT_RETRYABLE = "attempt is not retryable"
+BROKEN_RETRY_LINK = "retry does not link the preceding result"
+BASELINE_CHANGED = "retry changes the base commit"
+BINDING_MOVED_BACK = "retry binds an earlier WorkOrder or gate"
+DUPLICATE_ATTEMPT = "attempt identity is not unique in the Run"
+RETRIES_UNSUPPORTED = "multiple attempts per task are not supported yet"
+
+_CLAIM_FIELDS = frozenset(
+    {
+        "run_id",
+        "task_id",
+        "attempt_seq",
+        "attempt_id",
+        "output_ref",
+        "mode",
+        "workorder_ref",
+        "workorder_digest",
+        "gate_ref",
+        "gate_digest",
+        "workspace_id",
+        "base_commit",
+        "capabilities",
+    }
+)
+_COMMIT = frozenset("0123456789abcdef")
+_ATTEMPT_ID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+_SLOT = re.compile(r"[1-9][0-9]*")
+_Bound = tuple[int, int]  # (WorkOrder revision slot, gate slot; 0 for no gate)
+_Index = dict[tuple[str, str], Stored]  # (ref, digest) -> WorkOrder revision
+
+
+def new_attempt_id() -> str:
+    """A time-ordered UUIDv7, so attempt identities sort by creation."""
+    return str(uuid.uuid7())
+
+
+def _is_commit(value: Any) -> bool:
+    return isinstance(value, str) and len(value) in (40, 64) and set(value) <= _COMMIT
+
+
+def _is_slot(value: Any, slot: int) -> bool:
+    """An exact integer; ``True`` and ``1.0`` never stand for slot 1."""
+    return type(value) is int and value == slot
+
+
+def _gate_slot(run: RunPaths, claim: dict[str, Any]) -> int | None:
+    """0 for no gate, the gate's slot for a well-formed binding, else ``None``."""
+    ref, digest = claim["gate_ref"], claim["gate_digest"]
+    if (ref, digest) == (None, None):
+        return 0
+    prefix, suffix = f"{run.directory}/gates/", ".json"
+    if not (
+        isinstance(ref, str)
+        and ref.startswith(prefix)
+        and ref.endswith(suffix)
+        and _SLOT.fullmatch(ref[len(prefix) : -len(suffix)])
+        and is_sha256_digest(digest)
+    ):
+        return None
+    try:
+        return int(ref[len(prefix) : -len(suffix)])
+    except ValueError:  # beyond Python's integer-string digit limit
+        return None
+
+
+def _claim_identity(
+    run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]
+) -> bool:
+    attempt = claim["attempt_id"]
+    return (
+        claim["run_id"] == run.run_id
+        and claim["task_id"] == task_id
+        and _is_slot(claim["attempt_seq"], slot)
+        and isinstance(attempt, str)
+        and bool(_ATTEMPT_ID.fullmatch(attempt))
+        and claim["output_ref"] == f"{run.directory}/tasks/{task_id}/outputs/{attempt}/"
+    )
+
+
+def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) -> bool:
+    # Slot 1 has no ``retry_of``; every later slot links its predecessor.
+    fields = _CLAIM_FIELDS if slot == 1 else _CLAIM_FIELDS | {"retry_of"}
+    return (
+        set(claim) == fields
+        and _claim_identity(run, task_id, slot, claim)
+        and claim["mode"] in REPOSITORY_MODES
+        and all(
+            isinstance(claim[key], str)
+            for key in ("workorder_ref", "workorder_digest", "workspace_id")
+        )
+        and _is_commit(claim["base_commit"])
+        and isinstance(claim["capabilities"], dict)
+        and is_capability_supported(claim["capabilities"].get(_LOCAL_EXECUTION_ONLY))
+        and _gate_slot(run, claim) is not None
+    )
+
+
+def _valid_result(claim: Stored, result: Stored, task_id: str, slot: int) -> bool:
+    """A result names its own task and attempt and the exact claim it ends."""
+    record, claimed = result.record, claim.record
+    status = record.get("status")
+    return (
+        isinstance(status, str)
+        and status in RESULT_STATUSES
+        and isinstance(record.get("evidence"), list)
+        and isinstance(record.get("scope_violations"), list)
+        and record.get("task_id") == task_id
+        and record.get("run_id") == claimed["run_id"]
+        and _is_slot(record.get("attempt_seq"), slot)
+        and record.get("attempt_id") == claimed["attempt_id"]
+        and (record.get("claim_ref"), record.get("claim_digest"))
+        == (claim.ref, claim.digest)
+    )
+
+
+def _revision_index(revisions: list[Stored]) -> _Index:
+    return {(stored.ref, stored.digest): stored for stored in revisions}
+
+
+def _bound_entry(index: _Index, claim: dict[str, Any]) -> tuple[Stored, dict[str, Any]]:
+    """The WorkOrder a claim binds by ref and digest, and the task entry in it."""
+    work = index.get((claim["workorder_ref"], claim["workorder_digest"]))
+    entry = None if work is None else task_entries(work.record).get(claim["task_id"])
+    if work is None or entry is None:
+        raise ContractError(UNKNOWN_CLAIM_WORKORDER)
+    return work, entry
+
+
+def claimed_task(revisions: list[Stored], claim: Stored) -> dict[str, Any]:
+    """The task entry exactly as the WorkOrder its claim binds had it."""
+    return _bound_entry(_revision_index(revisions), claim.record)[1]
+
+
+def _check_claim(
+    run: RunPaths,
+    task_id: str,
+    slot: int,
+    claim: Stored,
+    index: _Index,
+    seen: set[str],
+) -> _Bound:
+    """Shape, identity, WorkOrder binding and Run-wide uniqueness of one claim."""
+    record = claim.record
+    if not _valid_claim(run, task_id, slot, record):
+        raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+    work, entry = _bound_entry(index, record)
+    if entry["repository_access"]["mode"] != record["mode"]:
+        raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+    if record["attempt_id"] in seen:
+        raise ContractError(f"{DUPLICATE_ATTEMPT}: {task_id}")
+    seen.add(record["attempt_id"])
+    gate = _gate_slot(run, record)
+    assert gate is not None  # _valid_claim accepted the binding
+    return slot_number(work), gate
+
+
+def _check_successor(
+    task_id: str,
+    previous: Attempt,
+    claim: Stored,
+    bound: _Bound,
+    previous_bound: _Bound,
+) -> None:
+    """A retry follows a failed or interrupted result and keeps its baseline."""
+    result = previous.result
+    if result is None or result.record["status"] not in RETRYABLE_STATUSES:
+        raise ContractError(f"{NOT_RETRYABLE}: {task_id}")
+    # The digest is over the raw bytes of the stored result, never a re-encoding.
+    if claim.record["retry_of"] != {"ref": result.ref, "digest": result.digest}:
+        raise ContractError(f"{BROKEN_RETRY_LINK}: {task_id}")
+    if claim.record["base_commit"] != previous.claim.record["base_commit"]:
+        raise ContractError(f"{BASELINE_CHANGED}: {task_id}")
+    if any(now < before for now, before in zip(bound, previous_bound)):
+        raise ContractError(f"{BINDING_MOVED_BACK}: {task_id}")
+
+
+def _check_chain(
+    run: RunPaths,
+    task_id: str,
+    attempts: tuple[Attempt, ...],
+    index: _Index,
+    seen: set[str],
+) -> None:
+    if len(attempts) > MAX_ATTEMPTS:
+        raise ContractError(f"{ATTEMPT_LIMIT}: {task_id}")
+    previous: tuple[Attempt, _Bound] | None = None
+    for slot, attempt in enumerate(attempts, start=1):
+        bound = _check_claim(run, task_id, slot, attempt.claim, index, seen)
+        if previous is not None:
+            _check_successor(task_id, previous[0], attempt.claim, bound, previous[1])
+        if attempt.result is not None and not _valid_result(
+            attempt.claim, attempt.result, task_id, slot
+        ):
+            raise ContractError(f"{INVALID_RESULT}: {task_id}")
+        previous = (attempt, bound)
+
+
+def validate_attempts(
+    run: RunPaths, tasks: dict[str, TaskRecords], revisions: list[Stored]
+) -> None:
+    """Fail closed unless every task's attempts form a valid chain.
+
+    Attempt identities are unique across the whole Run, not only within one task.
+    """
+    index = _revision_index(revisions)
+    seen: set[str] = set()
+    for task_id, records in tasks.items():
+        _check_chain(run, task_id, records.attempts, index, seen)
+
+
+def require_single_attempts(tasks: dict[str, TaskRecords]) -> None:
+    """Interim boundary until the consumers understand more than one attempt.
+
+    No producer publishes a second claim yet. A history that holds one is refused
+    here, after ``validate_attempts``, so no consumer selects an attempt implicitly.
+    """
+    if any(len(records.attempts) > 1 for records in tasks.values()):
+        raise ContractError(RETRIES_UNSUPPORTED)

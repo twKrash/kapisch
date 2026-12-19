@@ -13,7 +13,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.14'
       - uses: oven-sh/setup-bun@v2
       - run: bun test harnesses/pi/tests/*.test.ts
       - run: bun run --cwd harnesses/pi check:generated

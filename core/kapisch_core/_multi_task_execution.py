@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_attempts import RESULT_STATUSES, claimed_task, new_attempt_id
 from ._multi_task_outputs import (
     collect_evidence,
     has_staged_changes,
@@ -15,11 +15,7 @@ from ._multi_task_outputs import (
 )
 from ._multi_task_records import open_run
 from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, task_entries
-from ._multi_task_snapshot import (
-    RESULT_STATUSES,
-    claimed_task,
-    load_snapshot,
-)
+from ._multi_task_snapshot import load_snapshot
 from ._multi_task_status import readiness_reasons
 from ._multi_task_store import (
     Stored,
@@ -46,7 +42,8 @@ def _check_occupancy(
 ) -> None:
     """A write claim is exclusive on a workspace; read claims share (§4.3)."""
     for records in tasks.values():
-        open_claim = records.claim if records.result is None else None
+        tip = records.tip
+        open_claim = tip.claim if tip and tip.result is None else None
         if (
             open_claim is not None
             and open_claim.record["workspace_id"] == workspace_id
@@ -98,7 +95,7 @@ def claim_task(
         # non-ignored files), for read and write tasks; other inputs are not covered.
         if workspace_changes(run.source, base_commit) or has_staged_changes(run.source):
             raise ContractError(DIRTY_WORKSPACE)
-        attempt_id = str(uuid.uuid4())
+        attempt_id = new_attempt_id()
         claim = {
             "run_id": run.run_id,
             "task_id": task_id,
@@ -147,9 +144,9 @@ def record_attempt_result(
         report = _checked_report(report)
         snap = load_snapshot(run)
         records = snap.history.tasks.get(task_id) if isinstance(task_id, str) else None
-        if records is None or records.claim is None:
+        if records is None or records.tip is None:
             raise ContractError(NO_CLAIM)
-        claim = records.claim
+        claim = records.tip.claim
         if workspace_id != claim.record["workspace_id"]:
             raise ContractError(WORKSPACE_MISMATCH)
         evidence, violations = collect_evidence(
@@ -168,7 +165,7 @@ def record_attempt_result(
         if claim.record["mode"] == "write":
             base_commit = claim.record["base_commit"]
             require_ancestor(run.source, base_commit)
-            targets = claimed_task(snap.history, claim)["write_targets"]
+            targets = claimed_task(snap.history.revisions, claim)["write_targets"]
             result["outputs"], bad_outputs = workspace_outputs(
                 run.source, base_commit, targets
             )

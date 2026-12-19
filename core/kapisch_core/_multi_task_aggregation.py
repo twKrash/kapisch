@@ -9,8 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_attempts import RESULT_STATUSES
 from ._multi_task_records import open_run
-from ._multi_task_snapshot import RESULT_STATUSES, Snapshot, load_snapshot
+from ._multi_task_snapshot import Snapshot, load_snapshot
 from ._multi_task_status import expected_entries
 from ._multi_task_store import (
     RunPaths,
@@ -190,7 +191,8 @@ def _check_tasks(snap: Snapshot, report: dict[str, Any]) -> None:
         _check_entry_status(entry, expected[task_id])
         _check_entry_refs(entry, expected[task_id])
         records = snap.history.tasks.get(task_id)
-        _check_entry_evidence(entry, records.result if records else None)
+        tip = records.tip if records else None
+        _check_entry_evidence(entry, tip.result if tip else None)
 
 
 def record_aggregation(

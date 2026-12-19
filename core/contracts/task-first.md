@@ -166,7 +166,7 @@ After writing `outcome.json`, record its reference and digest in Run. A fresh pr
 
 ## Expanded multi-task format
 
-An expanded Run holds a multi-task WorkOrder DAG, one claim and one result per task, an aggregation report, a coordinator gate and a kernel-computed Outcome. Retry, remote effects, review gates, evidence import and production adapters belong to other workstreams. All entry points live in `kapisch_core.multi_task` and take `state_root` positionally and a required keyword `source_root`.
+An expanded Run holds a multi-task WorkOrder DAG, up to three attempts (a claim and its result each) per task, an aggregation report, a coordinator gate and a kernel-computed Outcome. Retry publication lands in later WS-5 slices; remote effects, review gates, evidence import and production adapters belong to other workstreams. All entry points live in `kapisch_core.multi_task` and take `state_root` positionally and a required keyword `source_root`.
 
 ### Routing
 
@@ -182,8 +182,8 @@ Every record is immutable and published by one helper under the Run lock (`.kapi
 | `decisions/<decision_id>.json` | `publish_multi_task_decision` | keyed by ID |
 | `applicability/<n>.json` | `publish_multi_task_applicability` | contiguous from 1 |
 | `workorders/<n>.json` | `publish_workorder_revision` | contiguous from 1 |
-| `tasks/<task_id>/claims/1.json` | `claim_task` | one attempt |
-| `tasks/<task_id>/results/1.json` | `record_attempt_result` | one attempt |
+| `tasks/<task_id>/claims/1.json` | `claim_task` | first attempt; later slots: see Attempt chains |
+| `tasks/<task_id>/results/1.json` | `record_attempt_result` | first attempt; later slots: see Attempt chains |
 | `aggregations/<n>.json` | `record_aggregation` | contiguous from 1 |
 | `gates/<n>.json` | `record_gate` | sparse, increasing; judges `aggregations/<n>.json` |
 | `outcome.json` | `publish_multi_task_outcome` | one |
@@ -199,6 +199,18 @@ A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the 
 `claim_task` checks, from persisted state: no Outcome, the task is in the head with `scope_result` `in_scope`, the head decision is not superseded, no claim exists, every direct dependency is `eligible` with an accepted result in the latest gate, and the latest gate lists no issue affecting the task or its transitive dependencies. It then checks fresh governing inputs, capabilities, a valid `workspace_id` and occupancy (a write claim is exclusive; read claims share), and a clean workspace for every claim, read or write (no tracked, non-ignored untracked or staged change outside `.kapisch/`), so that the commit stands for the Git baseline only: tracked and non-ignored files under the repository `.gitignore` rules. Ignored files, submodule contents, checkout transformations of tracked files and other task-readable inputs are not covered unless bound as governing inputs. Every claim must also carry `local_execution_only` in `capabilities`, declared `supported` with a non-blank reason by the adapter: the kernel adds it to the task's `required_capabilities`, a WorkOrder never names it, and a stored claim without it is invalid on restart. It is an adapter assertion about that attempt's execution restriction; WS-5 does not enforce it. The claim holds `run_id`, `task_id`, `attempt_seq`, `attempt_id`, `output_ref`, `mode`, `workorder_ref`, `workorder_digest`, `gate_ref`, `gate_digest` (a non-null binding must still name a persisted gate that judges its own report), `workspace_id`, `base_commit` and `capabilities`. Publishing it is the single commit point; a claim without a result keeps the workspace occupied.
 
 `record_attempt_result` takes the adapter's `{status, worker_invoked, reason}` and adds `evidence` (hashed once), `outputs` (write tasks: files and deletions relative to `base_commit`, `.kapisch/` excluded) and `scope_violations`; violations are recorded, never rejected. The kernel trusts the adapter to pass the checkout bound to the claimed `workspace_id`.
+
+### Attempt chains
+
+A task has at most three attempts (`MAX_ATTEMPTS`, counting every published claim, never reset by removing and reintroducing the task). `claims/<n>.json` and `results/<n>.json` are contiguous from 1, a result needs its claim and only the last claim may lack a result. `claim_task` publishes slot 1 and `record_attempt_result` its result; the retry transition that publishes later slots is a later WS-5 slice, so slots 2 and 3 exist today only in hand-built test fixtures and are not yet advertised in the machine-checkable producer map below.
+
+Every read of the Run history (status, claims, results, revisions, `validate_run`, Outcome) validates every attempt from persisted records alone. Per attempt, in order:
+
+1. **Claim:** the exact field set (slot 1 has no `retry_of`; later slots add exactly `retry_of`, an object with `ref` and `digest`); `attempt_seq` an exact integer equal to the slot; `attempt_id` a UUIDv7 that is unique across the whole Run; `output_ref` derived from the task and `attempt_id`; a valid `local_execution_only` declaration; `mode` equal to the task entry in the WorkOrder the claim binds by ref and digest; a well-formed gate binding (both fields null, or a Run-local gate reference with its digest).
+2. **Successor:** the preceding result is `failed` or `interrupted` (never `succeeded`, `cancelled` or missing); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease.
+3. **Result:** own task, attempt, sequence and the exact ref and digest of its claim.
+
+The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Until the consumers understand more than one attempt, a structurally valid history with a second claim is refused by every reader with `multiple attempts per task are not supported yet`, after validation and before any write.
 
 ### Report, gate and Outcome
 
@@ -263,6 +275,18 @@ A report (`aggregations/<n>.json`) covers every task ID ever published, may lag 
     ]
   },
   "diagnostics": {
+    "attempts": {
+      "invalid_claim": "invalid claim record",
+      "invalid_result": "invalid result record",
+      "unknown_claim_workorder": "claim binds an unknown WorkOrder",
+      "attempt_limit": "attempt limit exceeded",
+      "not_retryable": "attempt is not retryable",
+      "broken_retry_link": "retry does not link the preceding result",
+      "baseline_changed": "retry changes the base commit",
+      "binding_moved_back": "retry binds an earlier WorkOrder or gate",
+      "duplicate_attempt": "attempt identity is not unique in the Run",
+      "retries_unsupported": "multiple attempts per task are not supported yet"
+    },
     "execution": {
       "workspace_occupied": "workspace is occupied by an open claim",
       "dirty_workspace": "workspace has uncommitted changes",
@@ -295,7 +319,6 @@ A report (`aggregations/<n>.json`) covers every task ID ever published, may lag 
       "workorder_identity_changed": "WorkOrder identity changed between revisions",
       "decision_reference_mismatch": "decision reference mismatch",
       "applicability_missing": "decision applicability is missing, stale, or not applicable",
-      "unknown_claim_workorder": "claim binds an unknown WorkOrder",
       "claimed_task_frozen": "claimed task is frozen",
       "new_approval_required": "revision requires a new approval decision",
       "decision_already_bound": "decision is already bound by an earlier revision"
@@ -322,10 +345,8 @@ A report (`aggregations/<n>.json`) covers every task ID ever published, may lag 
     },
     "snapshot": {
       "invalid_claim": "invalid claim record",
-      "invalid_result": "invalid result record",
       "invalid_gate": "invalid gate record",
-      "invalid_report": "invalid aggregation report record",
-      "unknown_claim_workorder": "claim binds an unknown WorkOrder"
+      "invalid_report": "invalid aggregation report record"
     },
     "status": {
       "closed": "Run is closed by an Outcome",

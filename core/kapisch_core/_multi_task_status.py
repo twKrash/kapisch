@@ -53,9 +53,10 @@ _COMPARED = (
 
 
 def persisted_status(records: TaskRecords | None) -> str:
-    if records is None or records.claim is None:
+    tip = records.tip if records else None
+    if tip is None:
         return "not_started"
-    return "missing" if records.result is None else records.result.record["status"]
+    return "missing" if tip.result is None else tip.result.record["status"]
 
 
 def _gate_tasks(snap: Snapshot) -> dict[str, dict[str, Any]]:
@@ -121,7 +122,7 @@ def readiness_reasons(snap: Snapshot, task_id: Any) -> list[str]:
         reasons.append(NOT_IN_SCOPE)
     if (superseded := _decision_reason(snap, head)) is not None:
         reasons.append(superseded)
-    if snap.history.tasks.get(task_id, TaskRecords(None, None)).claim is not None:
+    if snap.history.tasks.get(task_id, TaskRecords()).tip is not None:
         reasons.append(ALREADY_CLAIMED)
     reasons.extend(
         f"{PREDECESSOR_NOT_ELIGIBLE}: {dependency}"
@@ -136,13 +137,17 @@ def expected_entries(snap: Snapshot) -> dict[str, dict[str, Any]]:
     in_head = set(head_tasks(snap))
     entries: dict[str, dict[str, Any]] = {}
     for task_id in ever_task_ids(snap):
-        records = snap.history.tasks.get(task_id, TaskRecords(None, None))
+        records = snap.history.tasks.get(task_id, TaskRecords())
+        tip = records.tip
         entry: dict[str, Any] = {
             "task_id": task_id,
             "status": persisted_status(records),
             "in_head": task_id in in_head,
         }
-        for name, stored in (("claim", records.claim), ("result", records.result)):
+        for name, stored in (
+            ("claim", tip and tip.claim),
+            ("result", tip and tip.result),
+        ):
             if stored is not None:
                 entry |= {f"{name}_ref": stored.ref, f"{name}_digest": stored.digest}
         entries[task_id] = entry
@@ -172,11 +177,11 @@ def report_is_current(snap: Snapshot, report: Stored) -> bool:
 def _claim_failure(snap: Snapshot) -> str | None:
     published = set(ever_task_ids(snap))
     for task_id, records in sorted(snap.history.tasks.items()):
-        if records.claim is None:
+        if records.tip is None:
             continue
         if task_id not in published:
             return f"{CLAIM_FOR_UNPUBLISHED_TASK}: {task_id}"
-        if records.result is None:
+        if records.tip.result is None:
             return f"{CLAIM_WITHOUT_RESULT}: {task_id}"
     return None
 
@@ -270,7 +275,7 @@ def completion_failure(snap: Snapshot) -> dict[str, Any] | None:
 
 def _task_state(snap: Snapshot, task_id: str, reasons: list[str]) -> str:
     records = snap.history.tasks.get(task_id)
-    if records is not None and records.claim is not None:
+    if records is not None and records.tip is not None:
         return persisted_status(records)
     if task_id not in head_tasks(snap):
         return "not_started"

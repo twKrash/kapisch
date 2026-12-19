@@ -220,6 +220,7 @@ class PackageTests(unittest.TestCase):
         contract = json.loads(blocks[0])
         self.assertEqual(set(contract), {"envelope", "records", "enums", "diagnostics"})
         # Each task adds the comparison for the constants it creates (V2R-020).
+        from kapisch_core import _multi_task_attempts as attempts
         from kapisch_core import _multi_task_execution as execution
         from kapisch_core import _multi_task_outputs as outputs
         from kapisch_core import _multi_task_records as records
@@ -236,7 +237,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(
             contract["enums"],
             {
-                "result_status": sorted(snapshot.RESULT_STATUSES),
+                "result_status": sorted(attempts.RESULT_STATUSES),
                 "report_status": contract["enums"]["report_status"],
                 "gate_eligibility": contract["enums"]["gate_eligibility"],
                 "scope_result": sorted(schema.SCOPE_RESULTS),
@@ -244,6 +245,7 @@ class PackageTests(unittest.TestCase):
             },
         )
         modules = {
+            "attempts": attempts,
             "records": records,
             "schema": schema,
             "snapshot": snapshot,

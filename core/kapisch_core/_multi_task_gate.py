@@ -67,7 +67,8 @@ def _check_eligible(
 ) -> None:
     """``eligible`` needs a succeeded report entry, the persisted result, no violations."""
     records = snap.history.tasks.get(entry["task_id"])
-    result = records.result if records else None
+    tip = records.tip if records else None
+    result = tip.result if tip else None
     if (
         reported["status"] != "succeeded"
         or result is None
