@@ -12,7 +12,7 @@ import unittest
 from typing import Any
 
 from kapisch_core import multi_task
-from kapisch_core.task_contract import ContractError
+from kapisch_core.task_contract import ContractError, validate_outcome
 from multi_task_fixtures import gate_task, task
 from test_multi_task_attempts import ChainCase
 from test_multi_task_result_attempts import AlwaysEqual
@@ -236,6 +236,17 @@ class StatusAndReportTests(RetryReportCase):
             self.publish_gate(1, [gate_task("A", "ineligible")])
 
 
+    def test_an_entry_without_a_task_id_is_a_contract_error_at_gate_publication(self) -> None:
+        self.report(self.tip_entry())
+        self.report(self.tip_entry(), 2)  # the latest report stays valid
+        path = self.run_dir / "aggregations/1.json"
+        record = json.loads(path.read_text())
+        del record["tasks"][0]["task_id"]
+        path.write_text(json.dumps(record))
+        with self.assertRaises(ContractError):
+            self.publish_gate(1, [gate_task("A", "ineligible")])
+
+
 class GateAndOutcomeTests(RetryReportCase):
     def gate(self, accepted: int | None = None, **fields: Any) -> Any:
         accepted = accepted or len(self.statuses)
@@ -270,6 +281,11 @@ class GateAndOutcomeTests(RetryReportCase):
         )
         self.assertTrue(self.status()["closed"])
         self.assertEqual(self.fresh_validate_outcome(), outcome.record)
+        # In process too: a fresh process imports the unmutated package under mutation testing.
+        self.assertEqual(
+            validate_outcome(self.root, self.run_ref, source_root=self.root, capabilities={}),
+            outcome.record,
+        )
 
     def test_an_earlier_failed_result_is_not_acceptable(self) -> None:
         self.report(self.tip_entry())

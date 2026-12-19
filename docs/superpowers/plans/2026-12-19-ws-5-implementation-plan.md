@@ -59,6 +59,14 @@
 
 **Verification.** `tests/core/test_multi_task_attempt_reports.py` over hand-built chains (valid shapes, one mutation per rule, lag, gate acceptance of the tip only, Outcome and closure with a cold-restart check), the updated interim-guard tests, then the full core suite and `code-gates`.
 
+## Slice 7: recovery view, conformance matrix, locked status snapshot (planned)
+
+**TODO**
+
+- Recovery view and the locked status snapshot (the unlocked status read from slice 2).
+- Conformance matrix over the retry design's cases.
+- **One scenario-style retry test over the public API** (owner, 2026-12-19): the real producers only, no hand-written records, no LLM or harness. Fail attempt 1, retry through the slice 6 transition, succeed attempt 2, report, gate, close, then validate the Outcome and read status in a fresh process (cold restart). It is the only end-to-end retry test; the rule-level cases stay in the focused unit suites, so the cost stays low. It needs the slice 6 producer, so it cannot be written earlier.
+
 ## Python 3.14
 
 The core package now requires Python 3.14 (`core/pyproject.toml`), and the `ci` job runs on 3.14. The `kapisch-validation` plugin still declares 3.11 and keeps its Windows CI job on 3.11; its Linux steps in the `ci` job now run on 3.14 as well.
