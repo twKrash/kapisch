@@ -10,13 +10,18 @@ from pathlib import Path
 from typing import Any
 
 from ._multi_task_records import open_run
-from ._multi_task_snapshot import Snapshot, ever_task_ids, load_snapshot
+from ._multi_task_snapshot import (
+    Snapshot,
+    ever_task_ids,
+    load_snapshot,
+    require_report_attempts,
+)
 from ._multi_task_status import DECISION_SET_STALE, current_decision_set
 from ._multi_task_store import (
     Stored,
     open_for_write,
+    owned_json,
     publish,
-    require_object,
     slot_number,
 )
 from ._task_artifacts import ContractError, _required_text
@@ -43,6 +48,7 @@ def _judged_report(snap: Snapshot, gate: dict[str, Any]) -> Stored:
     report = next((r for r in snap.reports if r.ref == gate.get("report_ref")), None)
     if report is None or report.digest != gate.get("report_digest"):
         raise ContractError(GATE_REPORT_MISSING)
+    require_report_attempts(report, snap.history)
     return report
 
 
@@ -150,8 +156,8 @@ def record_gate(
     """Publish the gate judging report ``n`` as ``gates/<n>.json``."""
     run = open_run(state_root, run_ref, source_root)
     with open_for_write(run):
-        gate = require_object(gate)
-        snap = load_snapshot(run)
+        gate = owned_json(gate)
+        snap = load_snapshot(run, allow_retries=True)
         report = _judged_report(snap, gate)
         number = slot_number(report)
         existing = [slot_number(stored) for stored in snap.gates]

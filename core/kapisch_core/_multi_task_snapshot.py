@@ -5,12 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._multi_task_attempt_view import check_earlier
 from ._multi_task_attempts import INVALID_CLAIM
 from ._multi_task_records import History, load_history
 from ._multi_task_schema import task_entries
 from ._multi_task_store import (
     RunPaths,
     Stored,
+    TaskRecords,
     is_closed,
     load_gates,
     load_numbered,
@@ -61,7 +63,7 @@ def _check_claim_gates(
             if bound == (None, None):
                 continue
             gate = next((g for g in gates if (g.ref, g.digest) == bound), None)
-            if gate is None or _judged_report(gate, reports) is None:
+            if gate is None or _judged_report(gate, reports, history) is None:
                 raise ContractError(f"{INVALID_CLAIM}: {task_id}")
 
 
@@ -80,18 +82,41 @@ def _has_task_ids(record: dict[str, Any]) -> bool:
     )
 
 
-def _check_latest_report(report: Stored) -> None:
+def _attempts_valid(report: Stored, history: History) -> bool:
+    """A persisted report's earlier attempts still name persisted attempts exactly."""
     if not _has_task_ids(report.record):
+        return False
+    try:
+        for entry in report.record["tasks"]:
+            if "earlier_attempts" in entry:
+                records = history.tasks.get(entry["task_id"], TaskRecords())
+                check_earlier(entry, records)
+    except ContractError:
+        return False
+    return True
+
+
+def require_report_attempts(report: Stored, history: History) -> None:
+    if not _attempts_valid(report, history):
         raise ContractError(INVALID_REPORT)
 
 
-def _judged_report(gate: Stored, reports: list[Stored]) -> Stored | None:
+def _check_latest_report(report: Stored, history: History) -> None:
+    if not _has_task_ids(report.record):
+        raise ContractError(INVALID_REPORT)
+    require_report_attempts(report, history)
+
+
+def _judged_report(
+    gate: Stored, reports: list[Stored], history: History
+) -> Stored | None:
     """The report in the gate's own slot that the gate names by ref and digest."""
     record = gate.record
     report = next((r for r in reports if r.ref == record.get("report_ref")), None)
     valid = (
         report is not None
         and _has_task_ids(report.record)
+        and _attempts_valid(report, history)
         and report.digest == record.get("report_digest")
         and slot_number(report) == slot_number(gate)
     )
@@ -117,7 +142,7 @@ def _eligible_is_admissible(
 
 def _check_latest_gate(gate: Stored, reports: list[Stored], history: History) -> None:
     record = gate.record
-    report = _judged_report(gate, reports)
+    report = _judged_report(gate, reports, history)
     if (
         report is None
         or not _has_task_ids(record)
@@ -137,14 +162,14 @@ def load_snapshot(run: RunPaths, *, allow_retries: bool = False) -> Snapshot:
     """Read and shape-check the records status depends on; fail closed.
 
     ``allow_retries`` lifts the interim single-attempt boundary for a consumer that
-    names its attempt explicitly.
+    understands more than one attempt.
     """
     history = load_history(run, allow_retries=allow_retries)
     reports = load_numbered(run, "aggregations")
     gates = load_gates(run)
     _check_claim_gates(history, reports, gates)
     if reports:
-        _check_latest_report(reports[-1])
+        _check_latest_report(reports[-1], history)
     if gates:
         _check_latest_gate(gates[-1], reports, history)
     return Snapshot(run, history, reports, gates, is_closed(run))

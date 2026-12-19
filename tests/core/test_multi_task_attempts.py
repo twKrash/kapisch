@@ -413,7 +413,8 @@ class UniquenessTests(ChainCase):
 
 class InterimGuardTests(ChainCase):
     """A valid chain longer than one is refused, with no writes, by every consumer
-    except result recording, which names its attempt (see test_multi_task_result_attempts).
+    except result recording and the report, gate, status and Outcome consumers (see
+    test_multi_task_result_attempts and test_multi_task_attempt_reports).
     """
 
     def setUp(self) -> None:
@@ -434,9 +435,6 @@ class InterimGuardTests(ChainCase):
 
     def test_the_chain_itself_is_structurally_valid(self) -> None:
         self.validate()
-
-    def test_status_is_refused(self) -> None:
-        self.assert_refused(self.status)
 
     def test_a_claim_on_another_task_is_refused(self) -> None:
         self.assert_refused(self.claim, "B")

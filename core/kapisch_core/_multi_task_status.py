@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_attempt_view import attempt_entry
 from ._multi_task_records import open_run
 from ._multi_task_snapshot import (
     Snapshot,
@@ -138,18 +139,11 @@ def expected_entries(snap: Snapshot) -> dict[str, dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
     for task_id in ever_task_ids(snap):
         records = snap.history.tasks.get(task_id, TaskRecords())
-        tip = records.tip
         entry: dict[str, Any] = {
             "task_id": task_id,
-            "status": persisted_status(records),
             "in_head": task_id in in_head,
+            **attempt_entry(records, len(records.attempts)),
         }
-        for name, stored in (
-            ("claim", tip and tip.claim),
-            ("result", tip and tip.result),
-        ):
-            if stored is not None:
-                entry |= {f"{name}_ref": stored.ref, f"{name}_digest": stored.digest}
         entries[task_id] = entry
     return entries
 
@@ -170,6 +164,11 @@ def report_is_current(snap: Snapshot, report: Stored) -> bool:
             entries[task_id].get(key) == entry.get(key)
             for task_id, entry in expected.items()
             for key in _COMPARED
+        )
+        and all(  # every earlier attempt is accounted; their items are validated on load
+            len(entries.get(task_id, {}).get("earlier_attempts", []))
+            == max(len(records.attempts) - 1, 0)
+            for task_id, records in snap.history.tasks.items()
         )
     )
 
@@ -288,7 +287,7 @@ def multi_task_status(
     """Read-only derived state; never authority (spec §5)."""
     run = open_run(state_root, run_ref, source_root)
     check_run_root(run)
-    snap = load_snapshot(run)
+    snap = load_snapshot(run, allow_retries=True)
     in_head = head_tasks(snap)
     tasks: dict[str, dict[str, Any]] = {}
     for task_id in ever_task_ids(snap):

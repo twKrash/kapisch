@@ -34,6 +34,31 @@
 
 **Verification.** `tests/core/test_multi_task_attempts.py` (one mutation per rule on an otherwise valid chain, with downstream digests recomputed; the guard through status, claim, result and revision with a no-write check), store slot tests, the contract and import-layer tests, then the full core suite and `code-gates`.
 
+## Slice 3: attempt-addressed result recording (done, `324a58b`)
+
+`record_attempt_result` takes the exact `claim_ref` and `claim_digest` of the attempt it ends and validates them before it collects anything. The latest attempt keeps today's behavior in its own slot; an earlier attempt is only acknowledged (equal report returns the stored result, otherwise refused, never recollected). Only result recording lifts the interim boundary, through `allow_retries` on `load_history` and `load_snapshot` (default off). Two independent reviews fixed: an owned copy of the report, exact-string binding values, and persisted report fields validated by the one `valid_report` rule.
+
+## Slice 4: attempt-aware report, gate, Outcome, closure
+
+**Goal.** Report, gate, status and Outcome accept a history with several attempts, account every attempt, and complete only on the one succeeded tip. Design section 6; engineering decisions, no owner escalation.
+
+**Choices:**
+
+- **Entry shape.** A report entry keeps its fields and describes the reported attempt `k`. A new optional `earlier_attempts` lists attempts `1..k-1` as `{claim_ref, claim_digest, result_ref, result_digest, status, evidence_refs}`. It is absent when `k <= 1`, non-empty otherwise, and refused with `not_started`. A single-attempt entry is byte-identical to today's, so there is one representation.
+- **Lag per attempt.** `k` is `0` for `not_started`, otherwise `len(earlier_attempts) + 1`, and never exceeds the persisted attempt count `n` (`aggregation status is ahead of persisted state`). Attempt `k` follows today's rules against the persisted attempt `k`: terminal status exact, `missing` may lag a terminal result, refs exact. Earlier items are exact (refs, digests, status). Cited evidence, in the entry and in each item, is a subset of that attempt's result evidence.
+- **Current.** `report_is_current` also needs every task's `earlier_attempts` to have `n - 1` items. `k == n` follows from the tip's refs matching; the items themselves are validated on load (below).
+- **One view.** New module `_multi_task_attempt_view.py` owns the report-facing attempt rules: `attempt_entry`, the `earlier_attempts` shape and its check against persisted attempts and their own evidence (`check_earlier`), and the cited-evidence subset rule. Status, aggregation and the snapshot all use it, so publication and reconstruction cannot drift.
+- **Persisted reports.** The snapshot re-runs `check_earlier` for the latest report and for every report a gate or a claim binding names; a gate publication does the same for the report it judges. A bad record is `invalid aggregation report record` (or the gate and claim diagnostics that name it).
+- **Owned input.** `record_aggregation` and `record_gate` validate and publish a plain-JSON copy (`owned_json`: round trip through the canonical encoder), so an equality-overriding string or a later caller mutation cannot make the published bytes differ from what was validated.
+- **Exact bindings.** A binding key that the reported status does not imply (`result_ref` or `result_digest` on a `missing` or `not_started` entry) must be absent; a null is a refusal.
+- **Gate and Outcome.** No new rule: the chain holds at most one success and it is the tip, so `eligible` still cites the tip's succeeded result, and the Outcome still binds the tip's claim and result. Earlier attempts are accounted through the report the Outcome binds. Condition 4 (a claim has a result) already covers every attempt, because only the last claim of a valid chain may lack a result, and a removed task still blocks.
+- **Boundary.** `record_aggregation`, `record_gate`, `multi_task_status`, `publish_multi_task_outcome` and `validate_outcome` set `allow_retries`. `claim_task`, revision publication and `validate_run` keep the guard until slice 6.
+- **Contract.** Report prose and the interim-boundary text are updated; no producer-map row changes.
+
+**Out of scope.** Retry transition and its live checks, carry-forward and `carry_forward` gate entries, the recovery view, and revision publication over a multi-attempt Run (E16, slice 6 to 7).
+
+**Verification.** `tests/core/test_multi_task_attempt_reports.py` over hand-built chains (valid shapes, one mutation per rule, lag, gate acceptance of the tip only, Outcome and closure with a cold-restart check), the updated interim-guard tests, then the full core suite and `code-gates`.
+
 ## Python 3.14
 
 The core package now requires Python 3.14 (`core/pyproject.toml`), and the `ci` job runs on 3.14. The `kapisch-validation` plugin still declares 3.11 and keeps its Windows CI job on 3.11; its Linux steps in the `ci` job now run on 3.14 as well.
