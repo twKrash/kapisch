@@ -1,6 +1,6 @@
 # WS-5 implementation plan
 
-**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 in progress (implemented, under review, not committed). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
+**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 in progress. All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
 **Governing design:** [WS-5 design](../specs/2026-12-18-ws-5-local-retry-design.md) (decisions a to l, sections 3, 8, 9). This plan records order, scope and the engineering choices made while implementing; it does not change the design.
 
 ## Slices
@@ -9,8 +9,8 @@
 | --- | --- | --- |
 | 1 | Contract; local-only declaration and clean checkout on every claim | done |
 | 2 | Attempt history and replay validation | done (`f94b679`) |
-| 3 | Attempt-addressed result recording | in progress |
-| 4 | Attempt-aware report, gate, Outcome, closure | planned |
+| 3 | Attempt-addressed result recording | done (`324a58b`) |
+| 4 | Attempt-aware report, gate, Outcome, closure | in progress |
 | 5 | Carry-forward and compatibility, historical replay | planned |
 | 6 | Retry transition (first producer of claims 2 and 3) | planned |
 | 7 | Recovery view, conformance matrix, locked status snapshot | planned |
