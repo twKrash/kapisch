@@ -2,7 +2,8 @@
 
 Public producers only, no hand-written records, no worker: attempt 1 fails, the
 coordinator retries, attempt 2 succeeds, then report, gate, close, and a fresh
-process reproduces status and the Outcome at every boundary. The rule-level
+process reproduces status and the Outcome at every boundary from the
+first claim on. The rule-level
 cases live in the focused retry, recovery, attempt and carry-forward suites.
 """
 
@@ -76,7 +77,11 @@ class RetryScenarioTests(RetryBase):
         status = self.boundary()
         self.assertEqual(status["tasks"]["B"]["state"], "blocked")  # not before a gate
         report = self.publish_report(1)
-        self.boundary()
+        status = self.boundary()
+        self.assertEqual(
+            status["tasks"]["B"]["state"], "blocked"
+        )  # a report is no gate
+        self.assertEqual(status["ready"], [])
         entry = next(e for e in report.record["tasks"] if e["task_id"] == "A")
         self.assertEqual(
             [item["result_ref"] for item in entry["earlier_attempts"]],
