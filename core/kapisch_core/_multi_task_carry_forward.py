@@ -53,17 +53,25 @@ def authority_changed(history: History, source_claim: Stored, target: Stored) ->
     )
 
 
+def _verdict(
+    entry: dict[str, Any], purpose: str, result: Stored, target: Stored
+) -> Any:
+    """The verdict of the entry's assessment if it names exactly this edge."""
+    assessment = entry.get("carry_forward")
+    if (
+        isinstance(assessment, dict)
+        and assessment.get("purpose") == purpose
+        and _names(assessment, _SOURCE, result)
+        and _names(assessment, _TARGET, target)
+    ):
+        return assessment.get("verdict")
+    return None
+
+
 def carries(
     entry: dict[str, Any], purpose: str, result: Stored, target: Stored
 ) -> bool:
-    assessment = entry.get("carry_forward")
-    return (
-        isinstance(assessment, dict)
-        and assessment.get("purpose") == purpose
-        and assessment.get("verdict") == "compatible"
-        and _names(assessment, _SOURCE, result)
-        and _names(assessment, _TARGET, target)
-    )
+    return _verdict(entry, purpose, result, target) == "compatible"
 
 
 def _validate_shape(entry: dict[str, Any]) -> None:
@@ -197,6 +205,36 @@ def checkpoint_current(
         return result is not None
     entry = _find_entry(gate.record, tip.claim.record["task_id"]) if gate else {}
     return carries(entry, _RETRY, result, target)
+
+
+def checkpoint_rejected(
+    history: History, gate: Stored | None, tip: Attempt, target: Stored
+) -> bool:
+    """Whether the latest gate says, for this exact edge, the checkpoint is unusable."""
+    result = tip.result
+    if gate is None or result is None:
+        return False
+    if not authority_changed(history, tip.claim, target):
+        return False
+    entry = _find_entry(gate.record, tip.claim.record["task_id"])
+    return _verdict(entry, _RETRY, result, target) == "incompatible"
+
+
+def reuse_rejected(
+    history: History,
+    entries: dict[str, dict[str, Any]],
+    dependencies: list[str],
+    target: Stored,
+) -> bool:
+    """Whether the latest gate says, for this exact edge, a dependency's result is unusable."""
+    for dependency in dependencies:
+        records = history.tasks.get(dependency)
+        tip = records.tip if records else None
+        if tip is not None and tip.result is not None:
+            entry = entries.get(dependency, {})
+            if _verdict(entry, _REUSE, tip.result, target) == "incompatible":
+                return True
+    return False
 
 
 def _sources(

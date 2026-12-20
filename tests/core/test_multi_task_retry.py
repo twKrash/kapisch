@@ -247,7 +247,9 @@ class RefusalTests(RetryCase):
         self.refuses(OCCUPIED)
         self.retry(workspace_id="ws-2")  # another workspace is free
 
-    def test_a_workspace_id_that_lies_about_equality_cannot_dodge_occupancy(self) -> None:
+    def test_a_workspace_id_that_lies_about_equality_cannot_dodge_occupancy(
+        self,
+    ) -> None:
         class NeverEqual(str):
             def __eq__(self, other: object) -> bool:
                 return False
@@ -256,6 +258,29 @@ class RefusalTests(RetryCase):
 
         self.claim("W", "ws-1")
         self.refuses("invalid workspace identity", workspace_id=NeverEqual("ws-1"))
+
+    def test_a_declaration_with_a_duplicate_serialized_key_is_not_published(
+        self,
+    ) -> None:
+        class NeverEqual(str):
+            def __eq__(self, other: object) -> bool:
+                return False
+
+            __hash__ = str.__hash__
+
+        supported = CAPABILITIES["local_execution_only"]
+        capabilities = {
+            **CAPABILITIES,
+            NeverEqual("local_execution_only"): {**supported, "reason": "twin"},
+        }
+        refusal = "required capability not supported: read"  # none is owned
+        self.refuses(refusal, capabilities=capabilities)
+        before = self.files()
+        with self.assertRaisesRegex(ContractError, f"^{refusal}$"):
+            self.claim("B", capabilities=capabilities)
+        self.assertEqual(self.files(), before)
+        self.retry()
+        self.assertEqual(self.fresh_status(), self.status())
 
     def test_a_declaration_that_lies_about_itself_is_not_published(self) -> None:
         class Supported(str):
@@ -424,7 +449,7 @@ class ClosedRunTests(RetryBase):
         self.refuses("Run is closed by an Outcome", ["A"])
 
 
-class DependentRetryTests(RetryBase):
+class DependentBase(RetryBase):
     """A failed dependent is retried after authority changed: one gate carries both
     the dependency's reuse assessment and the retry's checkpoint assessment."""
 
@@ -435,15 +460,28 @@ class DependentRetryTests(RetryBase):
         self.claim("P")
         self.good = self.finish("P")
         self.publish_report(1)
-        self.publish_gate(1, [gate_task("P", "eligible", self.good), gate_task("D", "pending")])
+        self.publish_gate(
+            1, [gate_task("P", "eligible", self.good), gate_task("D", "pending")]
+        )
         self.claim("D")
         self.failed = self.finish("D", "failed")
         decision, applicability = self.approve("d2")
-        self.head = self.new_revision(2, decision, applicability, [task("P"), dependent])
+        self.head = self.new_revision(
+            2, decision, applicability, [task("P"), dependent]
+        )
 
-    def gate(self, *, dependency: str, checkpoint: bool, number: int = 2) -> Any:
+    def gate(
+        self,
+        *,
+        dependency: str,
+        checkpoint: bool,
+        number: int = 2,
+        verdict: str = "compatible",
+    ) -> Any:
         self.publish_report(number)
-        entry = gate_task("P", dependency, self.good if dependency == "eligible" else None)
+        entry = gate_task(
+            "P", dependency, self.good if dependency == "eligible" else None
+        )
         if dependency == "eligible":
             entry["carry_forward"] = reuse_assessment(self.good, self.head)
         retried = gate_task("D", "ineligible")
@@ -451,9 +489,12 @@ class DependentRetryTests(RetryBase):
             retried["carry_forward"] = {
                 **reuse_assessment(self.failed, self.head),
                 "purpose": "retry_checkpoint",
+                "verdict": verdict,
             }
         return self.publish_gate(number, [entry, retried])
 
+
+class DependentRetryTests(DependentBase):
     def test_each_authorization_is_needed_and_both_from_one_gate_admit(self) -> None:
         # The revision changed authority; gate 1 predates it and assesses nothing.
         self.refuses("predecessor result needs a current reuse assessment: P", "D")

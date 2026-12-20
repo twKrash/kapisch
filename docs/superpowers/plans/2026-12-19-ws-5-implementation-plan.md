@@ -1,6 +1,6 @@
 # WS-5 implementation plan
 
-**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done (owner go-ahead 2026-12-20; commit hash recorded with slice 7). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
+**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done (`b225f36`), slice 7 in progress (owner go-ahead 2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
 **Governing design:** [WS-5 design](../specs/2026-12-18-ws-5-local-retry-design.md) (decisions a to l, sections 3, 8, 9). This plan records order, scope and the engineering choices made while implementing; it does not change the design.
 
 ## Slices
@@ -13,7 +13,7 @@
 | 4 | Attempt-aware report, gate, Outcome, closure | done (`573f368`, `52ebd53`) |
 | 5 | Carry-forward and compatibility, historical replay | done (`b01403c`) |
 | 6 | Retry transition (first producer of claims 2 and 3) | done |
-| 7 | Recovery view, conformance matrix, locked status snapshot | planned |
+| 7 | Recovery view, conformance matrix, locked status snapshot | in progress |
 
 ## Slice 2: attempt history and replay validation (done, `f94b679`)
 
@@ -113,13 +113,23 @@
 
 **Left for slice 7.** E16 with an unresolved *retry* claim on a removed task, both revision and retry orderings as a coordinated race, the complete linked-worktree write-task scenario (E2), crash injection and Git interleavings (the Run lock serializes Run writers, not independent Git operations).
 
-## Slice 7: recovery view, conformance matrix, locked status snapshot (planned)
+## Slice 7: recovery view, conformance matrix, locked status snapshot (in progress)
+
+**Investigation** (`oracle`, read-only, 2026-12-20; engineering choices, no owner question open):
+
+- **Locked read.** `multi_task_status` takes `locked(run)` (not `open_for_write`, which refuses a closed Run) around the root check, the snapshot and everything derived from it. No internal caller holds the lock. A status read creates no file in the Run.
+- **Module layout.** The public function moves to `_multi_task_view.py`, above a new `_multi_task_recovery.py`, above `_multi_task_status.py`, so the layer stack stays acyclic and `_multi_task_status.py` shrinks. `readiness_reasons` is split into `authority_reasons` and `flow_reasons` with the same order; the exact-assessment match is one `_verdict` in `_multi_task_carry_forward.py` (`carries`, `checkpoint_rejected`).
+- **Fields.** Per task `retry_eligible`, `retry_blocker` and `next_action`, documented in the contract with the 12-row table. `retry_blocker` is a token, except row 10 where it is the existing readiness diagnostic. `next_action` is `null` when retry recovery adds nothing. Scope is not a reachable cause for a claimed task (its entry is frozen in scope); supersession is.
+- **No new durable artifact.** The view is derived from persisted records; no producer, format or producer-map change.
+
+**Done so far:** locked read; recovery view (`tests/core/test_multi_task_recovery.py`, every row, and every "not eligible" row also checks `retry_task` refuses and writes nothing); the one scenario-style retry test (`tests/core/test_multi_task_retry_scenario.py`: fail, retry, succeed, report, gate, close, fresh process at every boundary, dependent released, failed attempt kept byte for byte).
+
+**Review** (standalone `kapisch-reviewer`, 2026-12-20, over slice 6 fixes plus part 1): WS5-S6-007 stayed open (an unownable declaration fell through to the caller's object; now it is replaced by an empty declaration and refused at the capability check, with a duplicate-serialized-key test on claim and retry), WS5-S7-001 (a rejected dependency reuse now gives `replace_task`; `reuse_rejected`) and WS5-S7-002 (the scenario checks a fresh process after every publication, splits the final report and gate, asserts B stays blocked until the gate and that no authority file changed) were fixed. Accepted: S7-003 (status takes the Run lock, which needs writable lock storage that Run creation already establishes; documented in the contract, no new error translation), S7-004 (test-strength nits; the retry's effect is asserted by the retry suite and the scenario).
 
 **TODO**
 
-- Recovery view and the locked status snapshot (the unlocked status read from slice 2).
-- Conformance matrix over the retry design's cases.
-- **One scenario-style retry test over the public API** (owner, 2026-12-19): the real producers only, no hand-written records, no LLM or harness. Fail attempt 1, retry through the slice 6 transition, succeed attempt 2, report, gate, close, then validate the Outcome and read status in a fresh process (cold restart). It is the only end-to-end retry test; the rule-level cases stay in the focused unit suites, so the cost stays low. It needs the slice 6 producer, so it cannot be written earlier.
+- **One conformance matrix gap list**, closed in small groups: E16 with an unresolved *retry* claim on a removed task, both revision and retry orderings as a coordinated race, the complete linked-worktree write-task scenario (E2), E13 per-boundary restart for the other focused cases, crash injection and Git interleavings (the Run lock serializes Run writers, not independent Git operations).
+- Tracker update (`product-realignment-tracker.md`) when WS-5 ends: `IMPLEMENTED / AWAITING REVIEW`, never DONE before a verified merge.
 
 ## Python 3.14
 

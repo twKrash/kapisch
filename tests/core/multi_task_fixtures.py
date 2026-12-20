@@ -441,7 +441,9 @@ class MultiTaskCase(RepoTestCase):
         tasks = []
         for entry in self.current_report_entries():
             result = (
-                self.stored(f"tasks/{entry['task_id']}/results/1.json")
+                self.stored(
+                    entry["result_ref"].removeprefix(f".kapisch/runs/{self.run_id}/")
+                )
                 if "result_ref" in entry
                 else None
             )

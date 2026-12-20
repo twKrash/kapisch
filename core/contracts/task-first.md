@@ -223,7 +223,28 @@ A report entry describes one attempt `k` of its task: `not_started` is `k = 0`, 
 
 `publish_multi_task_outcome` takes no coordinator content. It requires: (1) the latest gate is complete, (2) it judges the latest report, (3) that report is current, (4) every claim has a result, (5) every head task is eligible with an accepted result usable at the head, (6) no issues, (7) the gate's `decision_set` equals current decisions and the head decision is not superseded, (8) no applicability record newer than the head's. `validate_outcome` recomputes the Outcome from its bound records, re-evaluates conditions 1-8 against current state, rejects later records and does not re-check governing-input freshness.
 
-`multi_task_status` is read-only and never authority. It uses the claim readiness checks and returns per-task state, eligibility and blocking reasons, plus `ready`, `awaiting_aggregation`, `awaiting_gate`, `completion_possible` and `closed`. Cold restart needs no action.
+`multi_task_status` is read-only and never authority. It uses the claim readiness checks and returns per-task state, eligibility and blocking reasons, plus `ready`, `awaiting_aggregation`, `awaiting_gate`, `completion_possible` and `closed`. It reads one consistent generation under the Run lock (a closed Run is still readable); the lock files are synchronization, not authority, and Run creation already establishes them. Cold restart needs no action.
+
+### Recovery view
+
+Each task in `multi_task_status` also carries `retry_eligible`, `retry_blocker` and `next_action`, derived from persisted records only; the first matching row wins. `retry_eligible` means "eligible, subject to preflight": live Git, adapter capability, workspace occupancy and checkout cleanliness are checked only at admission. A task without a claim is not a retry (`false`, `null`, `null`). `next_action` is `null` when retry recovery adds nothing beyond the existing readiness fields.
+
+| Row | Persisted state | `retry_blocker` | `next_action` |
+| --- | --- | --- | --- |
+| 1 | Outcome published | `closed` | `null` |
+| 2 | no claim | `null` | `null` |
+| 3 | latest claim has no result, also when removed | `open_claim` | `adapter_result` |
+| 4 | task not in the head WorkOrder | `removed` | `null` |
+| 5 | latest result `succeeded` | `not_retryable` | `null` |
+| 6 | latest result `cancelled` | `cancelled` | `replace_task` |
+| 7 | three claims published | `exhausted` | `remove_task` |
+| 8 | decision superseded (a claimed task's scope is frozen, so out of scope is defensive only) | `authority` | `reassess_or_decide` |
+| 9 | head binds a different digest for a governing path an attempt bound | `inputs_changed` | `replace_task` |
+| 10 | open gate issue, or a dependency not eligible or not reusable at the head | the existing readiness diagnostic | `null`; `replace_task` for a current incompatible dependency `reuse_result` assessment of the exact edge; for a missing dependency reuse assessment, as in row 11 |
+| 11 | authority changed and no current compatible `retry_checkpoint` assessment in the latest gate | `assessment` | `replace_task` for a current incompatible assessment of the exact edge; `publish_gate` when the latest report is current and not yet gated; otherwise `publish_report_and_gate` |
+| 12 | none of the above | `null` | `retry_task` |
+
+`replace_task` means: remove the task and add a new task ID under a new approval. `remove_task` means: remove it with a revision under a new unused approval; that does not replenish the budget. Published gates are immutable, so an existing gate without the assessment is never amended.
 
 ### Carry-forward
 

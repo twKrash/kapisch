@@ -6,25 +6,12 @@ share ``completion_failure`` (conditions 1-8 of spec §4.7). Nothing here writes
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from ._multi_task_attempt_view import attempt_entry
 from ._multi_task_carry_forward import reuse_current
-from ._multi_task_records import open_run
-from ._multi_task_snapshot import (
-    Snapshot,
-    ever_task_ids,
-    head_tasks,
-    load_snapshot,
-)
-from ._multi_task_store import (
-    CLOSED,
-    Stored,
-    TaskRecords,
-    check_run_root,
-    slot_number,
-)
+from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks
+from ._multi_task_store import CLOSED, Stored, TaskRecords, slot_number
 from ._task_artifacts import ContractError
 from ._task_supersession import _validate_decision_eligibility
 
@@ -62,7 +49,7 @@ def persisted_status(records: TaskRecords | None) -> str:
     return "missing" if tip.result is None else tip.result.record["status"]
 
 
-def _gate_tasks(snap: Snapshot) -> dict[str, dict[str, Any]]:
+def gate_entries(snap: Snapshot) -> dict[str, dict[str, Any]]:
     gate = snap.latest_gate
     return {} if gate is None else {t["task_id"]: t for t in gate.record["tasks"]}
 
@@ -70,7 +57,7 @@ def _gate_tasks(snap: Snapshot) -> dict[str, dict[str, Any]]:
 def _dependency_reasons(
     snap: Snapshot, dependencies: list[str], head: Stored
 ) -> list[str]:
-    entries = _gate_tasks(snap)
+    entries = gate_entries(snap)
     reasons = []
     for dependency in dependencies:
         entry = entries.get(dependency, {})
@@ -121,6 +108,22 @@ def _issue_reasons(
     return reasons
 
 
+def authority_reasons(snap: Snapshot, head: Stored, task: dict[str, Any]) -> list[str]:
+    """Why the head's authority no longer covers ``task``: scope and supersession."""
+    reasons = [] if task["scope_result"] == "in_scope" else [NOT_IN_SCOPE]
+    superseded = _decision_reason(snap, head)
+    return reasons if superseded is None else [*reasons, superseded]
+
+
+def flow_reasons(
+    snap: Snapshot, tasks: dict[str, dict[str, Any]], task_id: str, head: Stored
+) -> list[str]:
+    """Dependencies not eligible or not reusable, then open gate issues."""
+    return _dependency_reasons(
+        snap, tasks[task_id]["depends_on"], head
+    ) + _issue_reasons(snap, tasks, task_id)
+
+
 def readiness_reasons(
     snap: Snapshot, task_id: Any, *, retry: bool = False
 ) -> list[str]:
@@ -133,14 +136,10 @@ def readiness_reasons(
     task = tasks.get(task_id) if type(task_id) is str else None
     if head is None or task is None:
         return [*reasons, NOT_IN_HEAD]
-    if task["scope_result"] != "in_scope":
-        reasons.append(NOT_IN_SCOPE)
-    if (superseded := _decision_reason(snap, head)) is not None:
-        reasons.append(superseded)
+    reasons.extend(authority_reasons(snap, head, task))
     if not retry and snap.history.tasks.get(task_id, TaskRecords()).tip is not None:
         reasons.append(ALREADY_CLAIMED)
-    reasons.extend(_dependency_reasons(snap, task["depends_on"], head))
-    return reasons + _issue_reasons(snap, tasks, task_id)
+    return reasons + flow_reasons(snap, tasks, task_id, head)
 
 
 def expected_entries(snap: Snapshot) -> dict[str, dict[str, Any]]:
@@ -230,7 +229,7 @@ def _claims_resolved(
 def _head_eligible(
     snap: Snapshot, gate: Stored, report: Stored, head: Stored
 ) -> str | None:
-    entries = _gate_tasks(snap)
+    entries = gate_entries(snap)
     for task_id, task in head_tasks(snap).items():
         if task["scope_result"] != "in_scope" or not reuse_current(
             entries.get(task_id, {}), snap.history, head
@@ -283,49 +282,3 @@ def completion_failure(snap: Snapshot) -> dict[str, Any] | None:
         if (message := check(snap, gate, report, head)) is not None:
             return {"condition": condition, "message": message}
     return None
-
-
-def _task_state(snap: Snapshot, task_id: str, reasons: list[str]) -> str:
-    records = snap.history.tasks.get(task_id)
-    if records is not None and records.tip is not None:
-        return persisted_status(records)
-    if task_id not in head_tasks(snap):
-        return "not_started"
-    return "blocked" if reasons else "ready"
-
-
-def multi_task_status(
-    state_root: str | Path, run_ref: str, *, source_root: str | Path
-) -> dict[str, Any]:
-    """Read-only derived state; never authority (spec §5)."""
-    run = open_run(state_root, run_ref, source_root)
-    check_run_root(run)
-    snap = load_snapshot(run)
-    in_head = head_tasks(snap)
-    tasks: dict[str, dict[str, Any]] = {}
-    for task_id in ever_task_ids(snap):
-        reasons = readiness_reasons(snap, task_id)
-        gate_entry = _gate_tasks(snap).get(task_id)
-        tasks[task_id] = {
-            "in_head": task_id in in_head,
-            "scope_result": in_head.get(task_id, {}).get("scope_result"),
-            "state": _task_state(snap, task_id, reasons),
-            "eligibility": None
-            if gate_entry is None
-            else gate_entry.get("eligibility"),
-            "blocking_reasons": reasons,
-        }
-    report, gate = snap.latest_report, snap.latest_gate
-    return {
-        "tasks": tasks,
-        "ready": [t for t in in_head if tasks[t]["state"] == "ready"],
-        "awaiting_aggregation": (
-            bool(snap.history.revisions)
-            if report is None
-            else not report_is_current(snap, report)
-        ),
-        "awaiting_gate": report is not None
-        and (gate is None or slot_number(gate) != slot_number(report)),
-        "completion_possible": completion_failure(snap) is None,
-        "closed": snap.closed,
-    }

@@ -212,11 +212,12 @@ def _publish_claim(
     run = open_run(state_root, run_ref, source_root)
     # Own the declaration as plain JSON: what is validated is what is published, so a
     # caller's mutation or an overridden ``__eq__`` cannot pass here and fail on restart.
-    # A value that cannot be owned fails validation below with its own diagnostic.
+    # A value that cannot be owned is never published: an empty declaration fails
+    # the capability check below, at its place in the refusal order.
     try:
         capabilities = owned_json(capabilities)
     except ContractError:
-        pass
+        capabilities = {}
     with open_for_write(run):
         snap = load_snapshot(run)
         prior = _admit(snap, task_id, expected)

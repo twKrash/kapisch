@@ -1,0 +1,121 @@
+"""The recovery view: per task, whether a retry is possible and what comes next.
+
+Derived from persisted records only, never authority. It states "eligible, subject
+to preflight": live Git, adapter capability and occupancy stay admission checks.
+The first matching row of the WS-5 design table wins; ``retry_task`` admits exactly
+the tasks this view marks eligible (and applies the live checks on top).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ._multi_task_attempts import MAX_ATTEMPTS, RETRYABLE_STATUSES, inputs_compatible
+from ._multi_task_carry_forward import (
+    checkpoint_current,
+    checkpoint_rejected,
+    reuse_rejected,
+)
+from ._multi_task_snapshot import Snapshot, head_tasks
+from ._multi_task_status import (
+    REUSE_NOT_ASSESSED,
+    authority_reasons,
+    flow_reasons,
+    gate_entries,
+    report_is_current,
+)
+from ._multi_task_store import Attempt, Stored, TaskRecords, slot_number
+
+# Blockers (``retry_blocker``). A readiness blocker is the existing diagnostic text.
+CLOSED = "closed"
+OPEN_CLAIM = "open_claim"
+REMOVED = "removed"
+NOT_RETRYABLE = "not_retryable"
+CANCELLED = "cancelled"
+EXHAUSTED = "exhausted"
+AUTHORITY = "authority"
+INPUTS_CHANGED = "inputs_changed"
+ASSESSMENT = "assessment"
+
+# Next actions (``next_action``); ``None`` means retry recovery adds nothing.
+ADAPTER_RESULT = "adapter_result"
+REPLACE_TASK = "replace_task"
+REMOVE_TASK = "remove_task"
+REASSESS_OR_DECIDE = "reassess_or_decide"
+PUBLISH_REPORT_AND_GATE = "publish_report_and_gate"
+PUBLISH_GATE = "publish_gate"
+RETRY_TASK = "retry_task"
+
+
+def _view(eligible: bool, blocker: str | None, action: str | None) -> dict[str, Any]:
+    return {"retry_eligible": eligible, "retry_blocker": blocker, "next_action": action}
+
+
+def _assessment_action(snap: Snapshot) -> str:
+    """Published gates are immutable: a gate that exists for the report cannot be
+    amended, so only a current report that is not yet gated takes a gate alone."""
+    report, gate = snap.latest_report, snap.latest_gate
+    if report is None or not report_is_current(snap, report):
+        return PUBLISH_REPORT_AND_GATE
+    if gate is None or slot_number(gate) != slot_number(report):
+        return PUBLISH_GATE
+    return PUBLISH_REPORT_AND_GATE
+
+
+def _attempt_end(records: TaskRecords, status: str) -> dict[str, Any] | None:
+    """Rows 5 to 7: the latest attempt ended in a way that forbids another."""
+    if status == "cancelled":
+        return _view(False, CANCELLED, REPLACE_TASK)
+    if status not in RETRYABLE_STATUSES:
+        return _view(False, NOT_RETRYABLE, None)
+    if len(records.attempts) >= MAX_ATTEMPTS:
+        return _view(False, EXHAUSTED, REMOVE_TASK)
+    return None
+
+
+def _readiness_action(
+    snap: Snapshot, head: Stored, task: dict[str, Any], reasons: list[str]
+) -> str | None:
+    """Row 10: a rejected dependency reuse needs a human; a missing one, a gate."""
+    if reuse_rejected(snap.history, gate_entries(snap), task["depends_on"], head):
+        return REPLACE_TASK
+    if any(reason.startswith(REUSE_NOT_ASSESSED) for reason in reasons):
+        return _assessment_action(snap)
+    return None
+
+
+def _authority_view(
+    snap: Snapshot,
+    records: TaskRecords,
+    tip: Attempt,
+    head: Stored,
+    task: dict[str, Any],
+) -> dict[str, Any]:
+    """Rows 8 to 12, in order: authority, inputs, readiness, then the checkpoint."""
+    if authority_reasons(snap, head, task):
+        return _view(False, AUTHORITY, REASSESS_OR_DECIDE)
+    if not inputs_compatible(snap.history.revisions, records.attempts, head):
+        return _view(False, INPUTS_CHANGED, REPLACE_TASK)
+    if reasons := flow_reasons(snap, head_tasks(snap), task["task_id"], head):
+        return _view(False, reasons[0], _readiness_action(snap, head, task, reasons))
+    if checkpoint_rejected(snap.history, snap.latest_gate, tip, head):
+        return _view(False, ASSESSMENT, REPLACE_TASK)
+    if not checkpoint_current(snap.history, snap.latest_gate, tip, head):
+        return _view(False, ASSESSMENT, _assessment_action(snap))
+    return _view(True, None, RETRY_TASK)
+
+
+def recovery_view(snap: Snapshot, task_id: str) -> dict[str, Any]:
+    if snap.closed:
+        return _view(False, CLOSED, None)
+    records = snap.history.tasks.get(task_id)
+    if records is None or records.tip is None:
+        return _view(False, None, None)  # not a retry: first-claim readiness applies
+    tip = records.tip
+    if tip.result is None:
+        return _view(False, OPEN_CLAIM, ADAPTER_RESULT)
+    head, task = snap.head, head_tasks(snap).get(task_id)
+    if head is None or task is None:
+        return _view(False, REMOVED, None)
+    ended = _attempt_end(records, tip.result.record["status"])
+    return ended or _authority_view(snap, records, tip, head, task)
