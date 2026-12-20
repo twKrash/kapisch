@@ -244,6 +244,12 @@ class ReviewContractTests(unittest.TestCase):
             ),
             "dependencies-and-traceability.md": (
                 "producers and consumers",
+                "producer/consumer invariant symmetry",
+                "collection invariants",
+                "original bindings",
+                "live-only checks",
+                "minimal inconsistent record",
+                "valid control",
                 "requirement-to-design",
                 "verification obligations",
             ),
