@@ -196,7 +196,7 @@ A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the 
 
 ### Claim and result
 
-`claim_task` checks, from persisted state: no Outcome, the task is in the head with `scope_result` `in_scope`, the head decision is not superseded, no claim exists, every direct dependency is `eligible` with an accepted result in the latest gate, and the latest gate lists no issue affecting the task or its transitive dependencies. It then checks fresh governing inputs, capabilities, a valid `workspace_id` and occupancy (a write claim is exclusive; read claims share), and a clean workspace for every claim, read or write (no tracked, non-ignored untracked or staged change outside `.kapisch/`), so that the commit stands for the Git baseline only: tracked and non-ignored files under the repository `.gitignore` rules. Ignored files, submodule contents, checkout transformations of tracked files and other task-readable inputs are not covered unless bound as governing inputs. Every claim must also carry `local_execution_only` in `capabilities`, declared `supported` with a non-blank reason by the adapter: the kernel adds it to the task's `required_capabilities`, a WorkOrder never names it, and a stored claim without it is invalid on restart. It is an adapter assertion about that attempt's execution restriction; WS-5 does not enforce it. The claim holds `run_id`, `task_id`, `attempt_seq`, `attempt_id`, `output_ref`, `mode`, `workorder_ref`, `workorder_digest`, `gate_ref`, `gate_digest` (a non-null binding must still name a persisted gate that judges its own report), `workspace_id`, `base_commit` and `capabilities`. Publishing it is the single commit point; a claim without a result keeps the workspace occupied.
+`claim_task` checks, from persisted state: no Outcome, the task is in the head with `scope_result` `in_scope`, the head decision is not superseded, no claim exists, every direct dependency is `eligible` with an accepted result usable at the head (see Carry-forward) in the latest gate, and the latest gate lists no issue affecting the task or its transitive dependencies. It then checks fresh governing inputs, capabilities, a valid `workspace_id` and occupancy (a write claim is exclusive; read claims share), and a clean workspace for every claim, read or write (no tracked, non-ignored untracked or staged change outside `.kapisch/`), so that the commit stands for the Git baseline only: tracked and non-ignored files under the repository `.gitignore` rules. Ignored files, submodule contents, checkout transformations of tracked files and other task-readable inputs are not covered unless bound as governing inputs. Every claim must also carry `local_execution_only` in `capabilities`, declared `supported` with a non-blank reason by the adapter: the kernel adds it to the task's `required_capabilities`, a WorkOrder never names it, and a stored claim without it is invalid on restart. It is an adapter assertion about that attempt's execution restriction; WS-5 does not enforce it. The claim holds `run_id`, `task_id`, `attempt_seq`, `attempt_id`, `output_ref`, `mode`, `workorder_ref`, `workorder_digest`, `gate_ref`, `gate_digest` (a non-null binding must still name a persisted gate that judges its own report), `workspace_id`, `base_commit` and `capabilities`. Publishing it is the single commit point; a claim without a result keeps the workspace occupied.
 
 `record_attempt_result` takes the adapter's `{status, worker_invoked, reason}` and the exact `claim_ref` and `claim_digest` of the attempt it ends, and adds `evidence` (hashed once), `outputs` (write tasks: files and deletions relative to `base_commit`, `.kapisch/` excluded) and `scope_violations`; violations are recorded, never rejected. The binding and the claimed `workspace_id` are checked before anything is collected; a binding that names no attempt of the task is refused, and a report is never resolved to the latest attempt. For the latest attempt an identical replay is a no-op and changed evidence conflicts. For an earlier attempt the call only acknowledges: the report fields must equal the stored result, which is returned unchanged, otherwise the call is refused; evidence and outputs are never recollected. The kernel trusts the adapter to pass the checkout bound to the claimed `workspace_id`.
 
@@ -207,7 +207,7 @@ A task has at most three attempts (`MAX_ATTEMPTS`, counting every published clai
 Every read of the Run history (status, claims, results, revisions, `validate_run`, Outcome) validates every attempt from persisted records alone. Per attempt, in order:
 
 1. **Claim:** the exact field set (slot 1 has no `retry_of`; later slots add exactly `retry_of`, an object with `ref` and `digest`); `attempt_seq` an exact integer equal to the slot; `attempt_id` a UUIDv7 that is unique across the whole Run; `output_ref` derived from the task and `attempt_id`; a valid `local_execution_only` declaration; `mode` equal to the task entry in the WorkOrder the claim binds by ref and digest; a well-formed gate binding (both fields null, or a Run-local gate reference with its digest).
-2. **Successor:** the preceding result is `failed` or `interrupted` (never `succeeded`, `cancelled` or missing); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease.
+2. **Successor:** the preceding result is `failed` or `interrupted` (never `succeeded`, `cancelled` or missing); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease. A governing path present in both WorkOrders cannot change digest at the same checkpoint, even with a compatible assessment.
 3. **Result:** own task, attempt, sequence and the exact ref and digest of its claim.
 
 The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Until the consumers understand more than one attempt, a structurally valid history with a second claim is refused with `multiple attempts per task are not supported yet`, after validation and before any write, by every reader except result recording (which names its attempt) and the report, gate, status and Outcome readers (which account every attempt). Claiming and revision publication still refuse it.
@@ -218,9 +218,17 @@ A report (`aggregations/<n>.json`) covers every task ID ever published, may lag 
 
 A report entry describes one attempt `k` of its task: `not_started` is `k = 0`, otherwise `k` is one more than the length of its optional `earlier_attempts`, and never exceeds the persisted attempt count. Attempt `k` follows the lag rules above against persisted attempt `k`. `earlier_attempts` is absent for `k <= 1`, otherwise a non-empty list of `{claim_ref, claim_digest, result_ref, result_digest, status, evidence_refs}`, one per attempt `1..k-1`, each exact against the persisted attempt and citing only its own result evidence. A report is current only when `k` is the newest attempt and it lists every earlier attempt; a persisted report whose earlier items no longer match the persisted attempts, or cite evidence of another result, is `invalid aggregation report record`. A reference or digest key the reported status does not imply is absent, never null. Reports and gates are validated and published as plain-JSON copies. A task has at most one `succeeded` attempt and it is the newest, so a gate accepts the newest result and the Outcome binds it; earlier attempts are accounted by the bound report.
 
-`publish_multi_task_outcome` takes no coordinator content. It requires: (1) the latest gate is complete, (2) it judges the latest report, (3) that report is current, (4) every claim has a result, (5) every head task is eligible, (6) no issues, (7) the gate's `decision_set` equals current decisions and the head decision is not superseded, (8) no applicability record newer than the head's. `validate_outcome` recomputes the Outcome from its bound records, re-evaluates conditions 1-8 against current state, rejects later records and does not re-check governing-input freshness.
+`publish_multi_task_outcome` takes no coordinator content. It requires: (1) the latest gate is complete, (2) it judges the latest report, (3) that report is current, (4) every claim has a result, (5) every head task is eligible with an accepted result usable at the head, (6) no issues, (7) the gate's `decision_set` equals current decisions and the head decision is not superseded, (8) no applicability record newer than the head's. `validate_outcome` recomputes the Outcome from its bound records, re-evaluates conditions 1-8 against current state, rejects later records and does not re-check governing-input freshness.
 
 `multi_task_status` is read-only and never authority. It uses the claim readiness checks and returns per-task state, eligibility and blocking reasons, plus `ready`, `awaiting_aggregation`, `awaiting_gate`, `completion_possible` and `closed`. Cold restart needs no action.
+
+### Carry-forward
+
+When the source claim's WorkOrder and a target WorkOrder differ in decision binding, applicability binding or the set of governing path/digest pairs, reuse of the result requires a compatible assessment. A task-only revision does not change those bindings.
+
+The coordinator may add `carry_forward` to a gate task entry. It has exactly `purpose` (`reuse_result` or `retry_checkpoint`), `verdict` (`compatible` or `incompatible`), a non-blank `reason`, `source_result_ref`, `source_result_digest`, `target_workorder_ref` and `target_workorder_digest`. The source is a persisted result of that task named by the judged report, in the main entry or `earlier_attempts`; the target is the report's WorkOrder and must contain the task. Reuse cites a success; checkpoint compatibility cites a failure or interruption and does not accept that result. An eligible entry can carry only a compatible reuse assessment for its accepted result. A gate judges eligibility against its report's WorkOrder, not the current head.
+
+A dependent claim or an Outcome consuming a success across changed bindings needs a compatible reuse assessment in the latest gate, naming the exact accepted result and current head. Missing, negative, wrong-purpose or stale assessments do not authorize reuse. Snapshot loads replay a claim's changed-binding retry and dependency edges against its bound gate, judged report, source result and own WorkOrder, not a later revision or gate. Replay uses no live Git checks.
 
 ### Machine-checkable multi-task contract
 
@@ -285,9 +293,17 @@ A report entry describes one attempt `k` of its task: `not_started` is `k = 0`, 
       "not_retryable": "attempt is not retryable",
       "broken_retry_link": "retry does not link the preceding result",
       "baseline_changed": "retry changes the base commit",
+      "inputs_changed": "retry changes a governing input",
       "binding_moved_back": "retry binds an earlier WorkOrder or gate",
       "duplicate_attempt": "attempt identity is not unique in the Run",
       "retries_unsupported": "multiple attempts per task are not supported yet"
+    },
+    "carry_forward": {
+      "invalid_carry_forward": "invalid carry-forward assessment",
+      "carry_forward_unbound": "carry-forward assessment does not bind the report",
+      "carry_forward_purpose": "carry-forward purpose does not match the result status",
+      "eligible_assessment": "carry-forward assessment cannot support gate eligibility",
+      "reuse_unassessed": "result needs a current reuse assessment"
     },
     "execution": {
       "workspace_occupied": "workspace is occupied by an open claim",
@@ -358,6 +374,7 @@ A report entry describes one attempt `k` of its task: `not_started` is `k = 0`, 
       "not_in_scope": "task is not in scope",
       "already_claimed": "task already claimed",
       "predecessor_not_eligible": "predecessor is not eligible",
+      "reuse_not_assessed": "predecessor result needs a current reuse assessment",
       "run_wide_issue": "latest gate lists a run-wide issue",
       "issue_affects": "latest gate lists an issue affecting",
       "no_completion": "latest gate does not declare completion",

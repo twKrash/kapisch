@@ -14,6 +14,7 @@ LAYERS = (
     "_multi_task_records",
     "_multi_task_authority",
     "_multi_task_attempt_view",
+    "_multi_task_carry_forward",
     "_multi_task_snapshot",
     "_multi_task_status",
     "_multi_task_outputs",

@@ -19,6 +19,7 @@ from ._locking import _locked
 from ._task_artifacts import (
     ContractError,
     _load_with_digest,
+    _object_without_duplicate_keys,
     _required_id,
     _serialize_json,
 )
@@ -104,7 +105,13 @@ def owned_json(value: Any) -> dict[str, Any]:
     ``__eq__``), later mutation by the caller, and non-JSON values.
     """
     record = require_object(value)
-    return json.loads(_serialize_json(record, SERIALIZE_FAILED))
+    try:
+        return json.loads(
+            _serialize_json(record, SERIALIZE_FAILED),
+            object_pairs_hook=_object_without_duplicate_keys,
+        )
+    except json.JSONDecodeError as exc:
+        raise ContractError(SERIALIZE_FAILED) from exc
 
 
 def locked(run: RunPaths) -> ContextManager[None]:

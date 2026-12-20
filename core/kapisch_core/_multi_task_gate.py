@@ -9,12 +9,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_carry_forward import check_entry
 from ._multi_task_records import open_run
 from ._multi_task_snapshot import (
     Snapshot,
     ever_task_ids,
     load_snapshot,
     require_report_attempts,
+    valid_gate_task_shape,
 )
 from ._multi_task_status import DECISION_SET_STALE, current_decision_set
 from ._multi_task_store import (
@@ -26,7 +28,6 @@ from ._multi_task_store import (
 )
 from ._task_artifacts import ContractError, _required_text
 
-ELIGIBILITIES = frozenset({"eligible", "ineligible", "pending"})
 INVALID_GATE_FIELDS = "invalid gate fields"
 GATE_REPORT_MISSING = "gate judges a missing aggregation report"
 GATE_NOT_NEWER = "gate must judge a newer report than every existing gate"
@@ -39,8 +40,6 @@ INVALID_ISSUE = "invalid gate issue"
 INVALID_COMPLETION = "invalid gate completion"
 
 _GATE_REQUIRED = frozenset({"report_ref", "report_digest", "tasks", "issues"})
-_TASK_REQUIRED = frozenset({"task_id", "eligibility", "reason"})
-_TASK_ACCEPTED = frozenset({"accepted_result_ref", "accepted_result_digest"})
 _COMPLETION_FIELDS = frozenset({"complete", "reason", "decision_set"})
 
 
@@ -53,18 +52,9 @@ def _judged_report(snap: Snapshot, gate: dict[str, Any]) -> Stored:
 
 
 def _check_task_shape(entry: Any, known: set[str]) -> None:
-    if (
-        not isinstance(entry, dict)
-        or not _TASK_REQUIRED <= set(entry) <= _TASK_REQUIRED | _TASK_ACCEPTED
-        or not isinstance(entry["task_id"], str)
-        or entry["task_id"] not in known
-        or not isinstance(entry["eligibility"], str)
-        or entry["eligibility"] not in ELIGIBILITIES
-    ):
-        raise ContractError(INVALID_GATE_TASKS)
-    _required_text(entry, "reason", "gate task reason")
-    accepted = set(entry) & _TASK_ACCEPTED
-    if accepted != (_TASK_ACCEPTED if entry["eligibility"] == "eligible" else set()):
+    if isinstance(entry, dict) and "reason" in entry:
+        _required_text(entry, "reason", "gate task reason")
+    if not valid_gate_task_shape(entry, known):
         raise ContractError(INVALID_GATE_TASKS)
 
 
@@ -124,11 +114,13 @@ def _check_completion(snap: Snapshot, completion: Any) -> None:
         raise ContractError(DECISION_SET_STALE)
 
 
-def _check_tasks(snap: Snapshot, tasks: list[Any], reported: dict[str, Any]) -> None:
+def _check_tasks(snap: Snapshot, tasks: list[Any], report: Stored) -> None:
+    reported = {e["task_id"]: e for e in report.record["tasks"]}
     for entry in tasks:
         _check_task_shape(entry, set(reported))
         if entry["eligibility"] == "eligible":
             _check_eligible(snap, entry, reported[entry["task_id"]])
+        check_entry(entry, report, snap.history)
     ids = [entry["task_id"] for entry in tasks]
     if len(ids) != len(set(ids)) or set(ids) != set(reported):
         raise ContractError(GATE_COVERAGE)
@@ -139,7 +131,7 @@ def _check_gate(snap: Snapshot, gate: dict[str, Any], report: Stored) -> None:
         raise ContractError(INVALID_GATE_FIELDS)
     if not isinstance(gate["tasks"], list) or not isinstance(gate["issues"], list):
         raise ContractError(INVALID_GATE_TASKS)
-    _check_tasks(snap, gate["tasks"], {e["task_id"]: e for e in report.record["tasks"]})
+    _check_tasks(snap, gate["tasks"], report)
     for issue in gate["issues"]:
         _check_issue(issue, set(ever_task_ids(snap)))
     if "completion" in gate:

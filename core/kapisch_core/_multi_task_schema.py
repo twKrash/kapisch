@@ -205,5 +205,16 @@ def validate_workorder_shape(work: Any, run_id: str, number: int) -> None:
     _validate_dag(tasks)
 
 
+def authority_binding(work: dict[str, Any]) -> tuple[Any, ...]:
+    """The validated WorkOrder inputs that govern reuse, independent of task edits."""
+    return (
+        work["decision_ref"],
+        work["decision_digest"],
+        work["applicability_ref"],
+        work["applicability_digest"],
+        frozenset(_validated_governing_inputs(work["governing_inputs"])),
+    )
+
+
 def task_entries(work: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {task["task_id"]: task for task in work["tasks"]}

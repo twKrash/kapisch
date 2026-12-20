@@ -332,12 +332,46 @@ class SnapshotGateTests(ChainCase):
 
     def setUp(self) -> None:
         super().setUp()
-        write_json(self.run_dir / "aggregations/1.json", {"tasks": []})
-        write_json(self.run_dir / "aggregations/2.json", {"tasks": [{"task_id": "A"}]})
+        entries = [
+            {
+                "task_id": task_id,
+                "status": "not_started",
+                "in_head": True,
+                "evidence_refs": [],
+                "findings": "fixture",
+            }
+            for task_id in ("A", "B")
+        ]
+        for number in (1, 2):
+            write_json(
+                self.run_dir / f"aggregations/{number}.json",
+                {
+                    "run_id": self.run_id,
+                    "sequence": number,
+                    "workorder_ref": self.revision.ref,
+                    "workorder_digest": self.revision.digest,
+                    "trigger": {"text": "fixture"},
+                    "tasks": entries,
+                    "contradictions": [],
+                    "unresolved_questions": [],
+                },
+            )
         report = self.stored("aggregations/2.json")
         write_json(
             self.run_dir / "gates/2.json",
-            {"report_ref": report.ref, "report_digest": report.digest},
+            {
+                "report_ref": report.ref,
+                "report_digest": report.digest,
+                "tasks": [
+                    {
+                        "task_id": task_id,
+                        "eligibility": "pending",
+                        "reason": "fixture",
+                    }
+                    for task_id in ("A", "B")
+                ],
+                "issues": [],
+            },
         )
         self.gate = self.stored("gates/2.json")
         self.gate_digest = self.gate.digest
@@ -346,7 +380,10 @@ class SnapshotGateTests(ChainCase):
         validate_attempts(
             self.paths, load_tasks(self.paths), load_numbered(self.paths, "workorders")
         )
-        return SimpleNamespace(tasks=load_tasks(self.paths))
+        return SimpleNamespace(
+            tasks=load_tasks(self.paths),
+            revisions=load_numbered(self.paths, "workorders"),
+        )
 
     def check(self, history: SimpleNamespace, *gates: Any) -> None:
         _check_claim_gates(

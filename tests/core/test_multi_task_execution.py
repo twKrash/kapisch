@@ -707,7 +707,7 @@ class StatusTests(ExecutionCase):
         self.gate_all(3, results, completion=completion)
         self.assertFalse(self.status()["completion_possible"])
         approval, applicability = self.approve("d2")
-        self.new_revision(
+        revision = self.new_revision(
             2,
             approval,
             applicability,
@@ -723,7 +723,7 @@ class StatusTests(ExecutionCase):
         completion["decision_set"].append(
             {"decision_id": "d2", "decision_digest": d2.digest}
         )
-        self.gate_all(4, results, completion=completion)
+        self.complete(4, carry_to=revision, completion=completion)
         self.assertTrue(self.status()["completion_possible"])
 
     def test_claim_succeeds_exactly_when_status_says_ready(self) -> None:

@@ -13,7 +13,7 @@ from typing import Any
 
 from kapisch_core import multi_task
 from kapisch_core.task_contract import ContractError, validate_outcome
-from multi_task_fixtures import gate_task, task
+from multi_task_fixtures import DistinctKey, gate_task, task, write_json
 from test_multi_task_attempts import ChainCase
 from test_multi_task_result_attempts import AlwaysEqual
 
@@ -156,6 +156,29 @@ class StatusAndReportTests(RetryReportCase):
             EVIDENCE, self.report, self.tip_entry(evidence_refs=[EVIDENCE_ITEM])
         )
 
+    def test_duplicate_serialized_keys_in_earlier_evidence_are_refused(self):
+        evidence = {
+            "ref": EVIDENCE_ITEM["ref"],
+            DistinctKey("sha256", 1): "0" * 64,
+            DistinctKey("sha256", 2): EVIDENCE_ITEM["sha256"],
+        }
+        bad = self.item(1, evidence_refs=[evidence])
+        with self.assertRaises(ContractError):
+            self.report(self.tip_entry(earlier_attempts=[bad]))
+        self.assertFalse((self.run_dir / "aggregations").exists())
+        self.report(self.tip_entry())
+        self.assertTrue(self.status()["awaiting_gate"])
+
+    def test_gate_publication_rejects_report_with_omitted_history(self):
+        self.report(self.tip_entry())
+        path = self.run_dir / "aggregations/1.json"
+        record = json.loads(path.read_text())
+        record["tasks"][0].pop("earlier_attempts")
+        write_json(path, record)
+        with self.assertRaises(ContractError):
+            self.publish_gate(1, [gate_task("A", "ineligible")])
+        self.assertFalse((self.run_dir / "gates").exists())
+
     def test_a_null_binding_is_not_absence(self) -> None:
         lag = {**self.item(1), "status": "missing", "evidence_refs": [EVIDENCE_ITEM]}
         lag = {k: v for k, v in lag.items() if not k.startswith("result_")}
@@ -221,9 +244,9 @@ class StatusAndReportTests(RetryReportCase):
                 self.corrupt_report(mutate)
                 self.refuses(INVALID_REPORT, self.status)
 
-    def test_a_current_report_must_account_every_attempt(self) -> None:
+    def test_a_report_naming_the_tip_must_account_every_attempt(self) -> None:
         self.corrupt_report(lambda e: e.pop("earlier_attempts"))
-        self.assertTrue(self.status()["awaiting_aggregation"])
+        self.refuses(INVALID_REPORT, self.status)
 
     def test_a_gate_cannot_judge_a_report_with_corrupt_earlier_attempts(self) -> None:
         self.report(self.tip_entry())
@@ -235,8 +258,9 @@ class StatusAndReportTests(RetryReportCase):
         with self.assertRaises(ContractError):
             self.publish_gate(1, [gate_task("A", "ineligible")])
 
-
-    def test_an_entry_without_a_task_id_is_a_contract_error_at_gate_publication(self) -> None:
+    def test_an_entry_without_a_task_id_is_a_contract_error_at_gate_publication(
+        self,
+    ) -> None:
         self.report(self.tip_entry())
         self.report(self.tip_entry(), 2)  # the latest report stays valid
         path = self.run_dir / "aggregations/1.json"
@@ -283,7 +307,9 @@ class GateAndOutcomeTests(RetryReportCase):
         self.assertEqual(self.fresh_validate_outcome(), outcome.record)
         # In process too: a fresh process imports the unmutated package under mutation testing.
         self.assertEqual(
-            validate_outcome(self.root, self.run_ref, source_root=self.root, capabilities={}),
+            validate_outcome(
+                self.root, self.run_ref, source_root=self.root, capabilities={}
+            ),
             outcome.record,
         )
 

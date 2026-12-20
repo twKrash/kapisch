@@ -94,6 +94,16 @@ def _validated_governing_inputs(inputs: Any) -> tuple[tuple[str, str], ...]:
     return tuple(records)
 
 
+def merge_governing_inputs(bound: dict[str, str], inputs: Any) -> dict[str, str] | None:
+    """Merge inputs into a checkpoint's bindings; None if a path changed digest."""
+    merged = dict(bound)
+    for ref, digest in _validated_governing_inputs(inputs):
+        if ref in merged and merged[ref] != digest:
+            return None
+        merged[ref] = digest
+    return merged
+
+
 def _validate_governing_inputs(source_root: Path, inputs: Any) -> None:
     for ref, digest in _validated_governing_inputs(inputs):
         _validate_current_input(source_root, ref, digest)

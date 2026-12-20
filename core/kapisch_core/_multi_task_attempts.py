@@ -15,6 +15,7 @@ from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, REPOSITORY_MODES, task_en
 from ._multi_task_store import Attempt, RunPaths, Stored, TaskRecords, slot_number
 from ._protocol_formats import is_capability_supported, is_sha256_digest
 from ._task_artifacts import ContractError
+from ._task_governing_inputs import merge_governing_inputs
 
 RESULT_STATUSES = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
 # Only these may be followed by a retry. A cancelled attempt is never retried: the
@@ -30,6 +31,7 @@ ATTEMPT_LIMIT = "attempt limit exceeded"
 NOT_RETRYABLE = "attempt is not retryable"
 BROKEN_RETRY_LINK = "retry does not link the preceding result"
 BASELINE_CHANGED = "retry changes the base commit"
+INPUTS_CHANGED = "retry changes a governing input"
 BINDING_MOVED_BACK = "retry binds an earlier WorkOrder or gate"
 DUPLICATE_ATTEMPT = "attempt identity is not unique in the Run"
 RETRIES_UNSUPPORTED = "multiple attempts per task are not supported yet"
@@ -167,6 +169,11 @@ def _bound_entry(index: _Index, claim: dict[str, Any]) -> tuple[Stored, dict[str
     return work, entry
 
 
+def claimed_workorder(revisions: list[Stored], claim: Stored) -> Stored:
+    """The exact revision a persisted claim binds."""
+    return _bound_entry(_revision_index(revisions), claim.record)[0]
+
+
 def claimed_task(revisions: list[Stored], claim: Stored) -> dict[str, Any]:
     """The task entry exactly as the WorkOrder its claim binds had it."""
     return _bound_entry(_revision_index(revisions), claim.record)[1]
@@ -225,10 +232,16 @@ def _check_chain(
     if len(attempts) > MAX_ATTEMPTS:
         raise ContractError(f"{ATTEMPT_LIMIT}: {task_id}")
     previous: tuple[Attempt, _Bound] | None = None
+    inputs: dict[str, str] = {}
     for slot, attempt in enumerate(attempts, start=1):
         bound = _check_claim(run, task_id, slot, attempt.claim, index, seen)
         if previous is not None:
             _check_successor(task_id, previous[0], attempt.claim, bound, previous[1])
+        work, _ = _bound_entry(index, attempt.claim.record)
+        merged = merge_governing_inputs(inputs, work.record["governing_inputs"])
+        if merged is None:
+            raise ContractError(f"{INPUTS_CHANGED}: {task_id}")
+        inputs = merged
         if attempt.result is not None and not _valid_result(
             attempt.claim, attempt.result, task_id, slot
         ):

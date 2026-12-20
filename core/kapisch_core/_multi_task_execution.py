@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from . import _multi_task_status
 from ._multi_task_attempts import claimed_task, new_attempt_id, valid_report
 from ._multi_task_outputs import (
     collect_evidence,
@@ -16,7 +17,6 @@ from ._multi_task_outputs import (
 from ._multi_task_records import open_run
 from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, task_entries
 from ._multi_task_snapshot import load_snapshot
-from ._multi_task_status import readiness_reasons
 from ._multi_task_store import (
     Attempt,
     Stored,
@@ -65,6 +65,8 @@ def claim_task(
     capabilities: dict[str, dict[str, str]],
 ) -> Stored:
     """Start the task's one attempt; the published claim is the commit point."""
+    if type(task_id) is not str:
+        raise ContractError(_multi_task_status.NOT_IN_HEAD)
     run = open_run(state_root, run_ref, source_root)
     # Own the validated declaration: the caller's mapping may change before publish.
     # Two levels only, so a malformed value cannot raise from the copy itself.
@@ -75,7 +77,7 @@ def claim_task(
         }
     with open_for_write(run):
         snap = load_snapshot(run)
-        if reasons := readiness_reasons(snap, task_id):
+        if reasons := _multi_task_status.readiness_reasons(snap, task_id):
             raise ContractError(reasons[0])
         head, gate = snap.head, snap.latest_gate
         assert head is not None  # readiness refuses a task without a head WorkOrder
@@ -171,7 +173,7 @@ def record_attempt_result(
     with open_for_write(run):
         report = _checked_report(report)
         snap = load_snapshot(run, allow_retries=True)
-        records = snap.history.tasks.get(task_id) if isinstance(task_id, str) else None
+        records = snap.history.tasks.get(task_id) if type(task_id) is str else None
         if records is None or records.tip is None:
             raise ContractError(NO_CLAIM)
         slot, attempt = _named_attempt(records, claim_ref, claim_digest)

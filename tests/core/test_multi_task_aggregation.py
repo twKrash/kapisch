@@ -9,7 +9,13 @@ from typing import Any
 
 from kapisch_core import multi_task
 from kapisch_core.task_contract import ContractError, validate_outcome
-from multi_task_fixtures import MultiTaskCase, gate_task, task, write_json
+from multi_task_fixtures import (
+    MultiTaskCase,
+    gate_task,
+    reuse_assessment,
+    task,
+    write_json,
+)
 
 DECISION_STALE = "gate decision set differs from the current decisions"
 
@@ -549,9 +555,15 @@ class OutcomeConditionTests(OutcomeCase):
         )
         self.claim("B")
         decision, applicability = self.approve("d2")
-        self.new_revision(2, decision, applicability, [task("A")])
+        revision = self.new_revision(2, decision, applicability, [task("A")])
         self.publish_report(2)
-        tasks = [gate_task("A", "eligible", a_result), gate_task("B", "pending")]
+        tasks = [
+            {
+                **gate_task("A", "eligible", a_result),
+                "carry_forward": reuse_assessment(a_result, revision),
+            },
+            gate_task("B", "pending"),
+        ]
         completion = {
             "complete": True,
             "reason": "done",
@@ -637,10 +649,10 @@ class OutcomeConditionTests(OutcomeCase):
         self.refuse_publication(
             "an applicability record is newer than the head WorkOrder's"
         )
-        self.new_revision(
+        revision = self.new_revision(
             2, decision, applicability, [task("A"), task("B", depends_on=["A"])]
         )
-        self.complete(number + 1)
+        self.complete(number + 1, carry_to=revision)
         outcome = self.api("publish_multi_task_outcome")
         self.assertEqual(self.fresh_validate_outcome(), outcome.record)
 

@@ -8,7 +8,13 @@ from typing import Any
 
 from kapisch_core import multi_task, task_contract
 from kapisch_core.task_contract import ContractError
-from multi_task_fixtures import MultiTaskCase, RepoTestCase, gate_task, task
+from multi_task_fixtures import (
+    MultiTaskCase,
+    RepoTestCase,
+    gate_task,
+    reuse_assessment,
+    task,
+)
 
 
 class DagCase(MultiTaskCase):
@@ -84,11 +90,19 @@ class LateResultTests(MultiTaskCase):
         a_result = self.finish("A", workspace_id="ws-a")
         self.claim("B", "ws-b")
         decision, applicability = self.approve("d2")
-        self.new_revision(2, decision, applicability, [task("A")])  # B removed
+        revision = self.new_revision(
+            2, decision, applicability, [task("A")]
+        )  # B removed
         self.publish_report(1)
         self.publish_gate(
             1,
-            [gate_task("A", "eligible", a_result), gate_task("B", "pending")],
+            [
+                {
+                    **gate_task("A", "eligible", a_result),
+                    "carry_forward": reuse_assessment(a_result, revision),
+                },
+                gate_task("B", "pending"),
+            ],
             completion={
                 "complete": True,
                 "reason": "done",
@@ -99,7 +113,7 @@ class LateResultTests(MultiTaskCase):
         self.refuses_outcome("claim has no result: B")
         self.finish("B", "cancelled", workspace_id="ws-b")
         self.refuses_outcome("latest report is not current")
-        self.complete(2)
+        self.complete(2, carry_to=revision)
         outcome = self.api("publish_multi_task_outcome")
         dispositions = {t["task_id"]: t["disposition"] for t in outcome.record["tasks"]}
         self.assertEqual(dispositions, {"A": "accepted", "B": "removed"})

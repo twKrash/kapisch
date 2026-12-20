@@ -199,7 +199,7 @@ class BindingTests(FailClosedCase):
             1, [gate_task("A", "eligible", result), gate_task("B", "pending")]
         )
         (self.run_dir / "tasks/A/results/1.json").unlink()
-        self.refuses("invalid gate record", self.status)
+        self.refuses("invalid aggregation report record", self.status)
 
     def test_a_workorder_the_decision_does_not_authorize(self) -> None:
         self.rewrite("workorders/1.json", subject="something else")

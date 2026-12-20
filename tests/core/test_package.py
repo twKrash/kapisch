@@ -221,6 +221,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(set(contract), {"envelope", "records", "enums", "diagnostics"})
         # Each task adds the comparison for the constants it creates (V2R-020).
         from kapisch_core import _multi_task_attempts as attempts
+        from kapisch_core import _multi_task_carry_forward as carry_forward
         from kapisch_core import _multi_task_execution as execution
         from kapisch_core import _multi_task_outputs as outputs
         from kapisch_core import _multi_task_records as records
@@ -246,6 +247,7 @@ class PackageTests(unittest.TestCase):
         )
         modules = {
             "attempts": attempts,
+            "carry_forward": carry_forward,
             "records": records,
             "schema": schema,
             "snapshot": snapshot,

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ._multi_task_attempt_view import attempt_entry
+from ._multi_task_carry_forward import reuse_current
 from ._multi_task_records import open_run
 from ._multi_task_snapshot import (
     Snapshot,
@@ -31,6 +32,7 @@ NOT_IN_HEAD = "task is not in the head WorkOrder"
 NOT_IN_SCOPE = "task is not in scope"
 ALREADY_CLAIMED = "task already claimed"
 PREDECESSOR_NOT_ELIGIBLE = "predecessor is not eligible"
+REUSE_NOT_ASSESSED = "predecessor result needs a current reuse assessment"
 RUN_WIDE_ISSUE = "latest gate lists a run-wide issue"
 ISSUE_AFFECTS = "latest gate lists an issue affecting"
 NO_COMPLETION = "latest gate does not declare completion"
@@ -65,11 +67,18 @@ def _gate_tasks(snap: Snapshot) -> dict[str, dict[str, Any]]:
     return {} if gate is None else {t["task_id"]: t for t in gate.record["tasks"]}
 
 
-def _eligible(snap: Snapshot, task_id: str) -> bool:
-    entry = _gate_tasks(snap).get(task_id, {})
-    return entry.get("eligibility") == "eligible" and bool(
-        entry.get("accepted_result_ref")
-    )
+def _dependency_reasons(
+    snap: Snapshot, dependencies: list[str], head: Stored
+) -> list[str]:
+    entries = _gate_tasks(snap)
+    reasons = []
+    for dependency in dependencies:
+        entry = entries.get(dependency, {})
+        if entry.get("eligibility") != "eligible":
+            reasons.append(f"{PREDECESSOR_NOT_ELIGIBLE}: {dependency}")
+        elif not reuse_current(entry, snap.history, head):
+            reasons.append(f"{REUSE_NOT_ASSESSED}: {dependency}")
+    return reasons
 
 
 def _decision_reason(snap: Snapshot, head: Stored) -> str | None:
@@ -116,7 +125,7 @@ def readiness_reasons(snap: Snapshot, task_id: Any) -> list[str]:
     """Why ``task_id`` cannot be claimed now, in the order of spec §4.3; empty if ready."""
     reasons = [CLOSED] if snap.closed else []
     head, tasks = snap.head, head_tasks(snap)
-    task = tasks.get(task_id) if isinstance(task_id, str) else None
+    task = tasks.get(task_id) if type(task_id) is str else None
     if head is None or task is None:
         return [*reasons, NOT_IN_HEAD]
     if task["scope_result"] != "in_scope":
@@ -125,11 +134,7 @@ def readiness_reasons(snap: Snapshot, task_id: Any) -> list[str]:
         reasons.append(superseded)
     if snap.history.tasks.get(task_id, TaskRecords()).tip is not None:
         reasons.append(ALREADY_CLAIMED)
-    reasons.extend(
-        f"{PREDECESSOR_NOT_ELIGIBLE}: {dependency}"
-        for dependency in task["depends_on"]
-        if not _eligible(snap, dependency)
-    )
+    reasons.extend(_dependency_reasons(snap, task["depends_on"], head))
     return reasons + _issue_reasons(snap, tasks, task_id)
 
 
@@ -220,8 +225,11 @@ def _claims_resolved(
 def _head_eligible(
     snap: Snapshot, gate: Stored, report: Stored, head: Stored
 ) -> str | None:
+    entries = _gate_tasks(snap)
     for task_id, task in head_tasks(snap).items():
-        if task["scope_result"] != "in_scope" or not _eligible(snap, task_id):
+        if task["scope_result"] != "in_scope" or not reuse_current(
+            entries.get(task_id, {}), snap.history, head
+        ):
             return f"{HEAD_TASK_NOT_ELIGIBLE}: {task_id}"
     return None
 

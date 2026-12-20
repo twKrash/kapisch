@@ -60,6 +60,23 @@ def write_json(path: Path, record: dict[str, Any]) -> None:
     path.write_text(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
 
 
+class DistinctKey(str):
+    """A str subclass with distinct identity and hash, serializing as its text."""
+
+    tag: object
+
+    def __new__(cls, value: str, tag: object) -> "DistinctKey":
+        key = str.__new__(cls, value)
+        key.tag = tag
+        return key
+
+    def __hash__(self) -> int:
+        return hash(("distinct-key", self.tag))
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+
 class RepoTestCase(unittest.TestCase):
     """A temporary primary checkout with an expanded Run."""
 
@@ -277,6 +294,14 @@ class MultiTaskCase(RepoTestCase):
             " capabilities={})"
         )
 
+    def fresh_failure(self, expression: str) -> str:
+        """The stderr of ``expression`` raising in a fresh process."""
+        try:
+            self.fresh(expression)
+        except subprocess.CalledProcessError as exc:
+            return exc.stderr
+        self.fail(f"fresh expression did not fail: {expression}")
+
     def stored(self, relative: str) -> Any:
         """Ref, digest and record of a file under the Run, read from disk."""
         path = self.run_dir / relative
@@ -380,7 +405,7 @@ class MultiTaskCase(RepoTestCase):
             self.publish_gate(number, self._accepting_gate_tasks())
         return number
 
-    def complete(self, number: int, **gate_fields: Any) -> Any:
+    def complete(self, number: int, *, carry_to: Any = None, **gate_fields: Any) -> Any:
         """Report and gate ``number`` declaring completion for the current decisions."""
         self.publish_report(number)
         gate_fields.setdefault(
@@ -391,14 +416,16 @@ class MultiTaskCase(RepoTestCase):
                 "decision_set": self.decision_set(),
             },
         )
-        return self.publish_gate(number, self._accepting_gate_tasks(), **gate_fields)
+        return self.publish_gate(
+            number, self._accepting_gate_tasks(carry_to), **gate_fields
+        )
 
     def close_run(self) -> Any:
         """Drive every head task to an accepted result, complete and close the Run."""
         self.complete(self.finish_all() + 1)
         return self.api("publish_multi_task_outcome")
 
-    def _accepting_gate_tasks(self) -> list[dict[str, Any]]:
+    def _accepting_gate_tasks(self, carry_to: Any = None) -> list[dict[str, Any]]:
         tasks = []
         for entry in self.current_report_entries():
             result = (
@@ -407,14 +434,27 @@ class MultiTaskCase(RepoTestCase):
                 else None
             )
             accepted = result is not None and result.record["status"] == "succeeded"
-            tasks.append(
-                gate_task(
-                    entry["task_id"],
-                    "eligible" if accepted else "pending",
-                    result if accepted else None,
-                )
+            gate = gate_task(
+                entry["task_id"],
+                "eligible" if accepted else "pending",
+                result if accepted else None,
             )
+            if accepted and carry_to is not None:
+                gate["carry_forward"] = reuse_assessment(result, carry_to)
+            tasks.append(gate)
         return tasks
+
+
+def reuse_assessment(result: Any, target: Any) -> dict[str, str]:
+    return {
+        "purpose": "reuse_result",
+        "verdict": "compatible",
+        "reason": "Fixture approval carries the result forward.",
+        "source_result_ref": result.ref,
+        "source_result_digest": result.digest,
+        "target_workorder_ref": target.ref,
+        "target_workorder_digest": target.digest,
+    }
 
 
 def gate_task(task_id: str, eligibility: str, result: Any = None) -> dict[str, Any]:
