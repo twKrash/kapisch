@@ -62,7 +62,7 @@ def publish_multi_task_outcome(
     """Close the Run; nothing is taken from the coordinator."""
     run = open_run(state_root, run_ref, source_root)
     with open_for_write(run):
-        snap = load_snapshot(run, allow_retries=True)
+        snap = load_snapshot(run)
         return publish(run, "outcome.json", _computed(snap))
 
 
@@ -79,7 +79,7 @@ def validate_expanded_outcome(
     persisted = load_outcome(run)
     if persisted is None:
         raise ContractError(OUTCOME_MISSING)
-    snap = load_snapshot(run, allow_retries=True)
+    snap = load_snapshot(run)
     if persisted.record != _computed(snap):
         raise ContractError(OUTCOME_MISMATCH)
     return persisted.record

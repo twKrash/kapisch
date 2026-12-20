@@ -129,7 +129,7 @@ def record_aggregation(
     run = open_run(state_root, run_ref, source_root)
     with open_for_write(run):
         report = owned_json(report)
-        snap = load_snapshot(run, allow_retries=True)
+        snap = load_snapshot(run)
         sequence = report.get("sequence")
         if type(sequence) is int and 1 <= sequence <= len(snap.reports):
             return publish(run, f"aggregations/{sequence}.json", report)

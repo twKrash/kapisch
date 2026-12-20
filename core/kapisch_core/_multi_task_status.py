@@ -295,7 +295,7 @@ def multi_task_status(
     """Read-only derived state; never authority (spec §5)."""
     run = open_run(state_root, run_ref, source_root)
     check_run_root(run)
-    snap = load_snapshot(run, allow_retries=True)
+    snap = load_snapshot(run)
     in_head = head_tasks(snap)
     tasks: dict[str, dict[str, Any]] = {}
     for task_id in ever_task_ids(snap):

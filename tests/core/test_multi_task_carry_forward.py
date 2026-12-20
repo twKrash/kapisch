@@ -704,7 +704,7 @@ class HistoricalReportReplayCase(ChainCase):
     def test_outcome_condition_five_checks_current_reuse_assessment(self):
         self.complete_run()
         run = RunPaths(self.root, self.root, self.run_id)
-        snap = load_snapshot(run, allow_retries=True)
+        snap = load_snapshot(run)
         gate = snap.latest_gate
         assert gate is not None
         stale = reuse_assessment(self.result2, self.rev2)

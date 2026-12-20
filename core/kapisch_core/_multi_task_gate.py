@@ -149,7 +149,7 @@ def record_gate(
     run = open_run(state_root, run_ref, source_root)
     with open_for_write(run):
         gate = owned_json(gate)
-        snap = load_snapshot(run, allow_retries=True)
+        snap = load_snapshot(run)
         report = _judged_report(snap, gate)
         number = slot_number(report)
         existing = [slot_number(stored) for stored in snap.gates]

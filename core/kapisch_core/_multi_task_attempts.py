@@ -34,7 +34,6 @@ BASELINE_CHANGED = "retry changes the base commit"
 INPUTS_CHANGED = "retry changes a governing input"
 BINDING_MOVED_BACK = "retry binds an earlier WorkOrder or gate"
 DUPLICATE_ATTEMPT = "attempt identity is not unique in the Run"
-RETRIES_UNSUPPORTED = "multiple attempts per task are not supported yet"
 
 _CLAIM_FIELDS = frozenset(
     {
@@ -260,13 +259,3 @@ def validate_attempts(
     seen: set[str] = set()
     for task_id, records in tasks.items():
         _check_chain(run, task_id, records.attempts, index, seen)
-
-
-def require_single_attempts(tasks: dict[str, TaskRecords]) -> None:
-    """Interim boundary until the consumers understand more than one attempt.
-
-    No producer publishes a second claim yet. A history that holds one is refused
-    here, after ``validate_attempts``, so no consumer selects an attempt implicitly.
-    """
-    if any(len(records.attempts) > 1 for records in tasks.values()):
-        raise ContractError(RETRIES_UNSUPPORTED)

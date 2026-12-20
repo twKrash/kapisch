@@ -9,7 +9,6 @@ from typing import Any
 from ._multi_task_attempts import (
     _bound_entry,
     _revision_index,
-    require_single_attempts,
     validate_attempts,
 )
 from ._multi_task_schema import DUPLICATE_TASK, task_entries, validate_workorder_shape
@@ -137,7 +136,7 @@ def decision_records(run: RunPaths) -> dict[str, _DecisionRecord]:
     return records
 
 
-def load_history(run: RunPaths, *, allow_retries: bool = False) -> History:
+def load_history(run: RunPaths) -> History:
     revisions = load_numbered(run, "workorders")
     for stored in revisions:
         validate_workorder_shape(stored.record, run.run_id, slot_number(stored))
@@ -162,8 +161,6 @@ def load_history(run: RunPaths, *, allow_retries: bool = False) -> History:
     # accept a history that publication would have refused.
     if revisions:
         _check_stored_transitions(revisions, history.tasks)
-    if not allow_retries:
-        require_single_attempts(history.tasks)
     return history
 
 

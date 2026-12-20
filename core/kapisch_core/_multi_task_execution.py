@@ -64,7 +64,7 @@ def claim_task(
     workspace_id: str,
     capabilities: dict[str, dict[str, str]],
 ) -> Stored:
-    """Start the task's one attempt; the published claim is the commit point."""
+    """Start the task's first attempt; the published claim is the commit point."""
     if type(task_id) is not str:
         raise ContractError(_multi_task_status.NOT_IN_HEAD)
     run = open_run(state_root, run_ref, source_root)
@@ -172,7 +172,7 @@ def record_attempt_result(
     run = open_run(state_root, run_ref, source_root)
     with open_for_write(run):
         report = _checked_report(report)
-        snap = load_snapshot(run, allow_retries=True)
+        snap = load_snapshot(run)
         records = snap.history.tasks.get(task_id) if type(task_id) is str else None
         if records is None or records.tip is None:
             raise ContractError(NO_CLAIM)

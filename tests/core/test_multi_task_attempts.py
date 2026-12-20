@@ -1,4 +1,4 @@
-"""Attempt chains: slot pairing, chain invariants and the interim single-attempt guard.
+"""Attempt chains: slot pairing, chain invariants and multi-attempt histories.
 
 No producer publishes a second claim yet, so chains are written by hand. Each
 invalid chain mutates exactly one fact of an otherwise valid one and recomputes the
@@ -15,6 +15,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
+from kapisch_core import task_contract
 from kapisch_core._multi_task_attempts import (
     MAX_ATTEMPTS,
     new_attempt_id,
@@ -448,45 +449,73 @@ class UniquenessTests(ChainCase):
         self.assertNotIn("retry_of", self.stored("tasks/A/claims/1.json").record)
 
 
-class InterimGuardTests(ChainCase):
-    """A valid chain longer than one is refused, with no writes, by every consumer
-    except result recording and the report, gate, status and Outcome consumers (see
-    test_multi_task_result_attempts and test_multi_task_attempt_reports).
-    """
+class MultiAttemptHistoryTests(ChainCase):
+    """Every reader and producer accepts a valid chain longer than one; only a
+    claim on the already-claimed task is refused."""
 
     def setUp(self) -> None:
         super().setUp()
         self.chain("A", "failed", "succeeded")
-        self.before = sorted(
-            str(path.relative_to(self.run_dir)) for path in self.run_dir.rglob("*")
-        )
-        self.message = "multiple attempts per task are not supported yet"
 
-    def assert_refused(self, call: Any, *args: Any, **kwargs: Any) -> None:
-        with self.assertRaisesRegex(ContractError, f"^{re.escape(self.message)}$"):
-            call(*args, **kwargs)
-        after = sorted(
-            str(path.relative_to(self.run_dir)) for path in self.run_dir.rglob("*")
-        )
-        self.assertEqual(after, self.before)
+    def files(self) -> dict[str, bytes]:
+        return {
+            str(path.relative_to(self.run_dir)): path.read_bytes()
+            for path in self.run_dir.rglob("*")
+            if path.is_file()
+        }
 
     def test_the_chain_itself_is_structurally_valid(self) -> None:
         self.validate()
 
-    def test_a_claim_on_another_task_is_refused(self) -> None:
-        self.assert_refused(self.claim, "B")
+    def test_a_claim_on_another_task_is_published(self) -> None:
+        claim = self.claim("B")
+        self.assertEqual(claim.record["task_id"], "B")
+        on_disk = self.stored("tasks/B/claims/1.json")
+        self.assertEqual((on_disk.ref, on_disk.digest), (claim.ref, claim.digest))
+        self.assertFalse((self.run_dir / "tasks/B/claims/2.json").exists())
+        self.validate_run()
 
-    def test_a_revision_is_refused(self) -> None:
-        decision = self.stored("decisions/d1.json")
-        applicability = self.stored("applicability/1.json")
-        self.assert_refused(
-            self.new_revision, 2, decision, applicability, [task("A"), task("B")]
+    def test_a_second_claim_on_the_claimed_task_is_still_refused(self) -> None:
+        before = self.files()
+        with self.assertRaisesRegex(ContractError, "^task already claimed$"):
+            self.claim("A")
+        self.assertEqual(self.files(), before)
+
+    def test_a_revision_is_published(self) -> None:
+        decision, applicability = self.approve("d2")
+        revision = self.new_revision(2, decision, applicability, [task("A"), task("B")])
+        self.assertEqual(revision.record["revision_seq"], 2)
+        on_disk = self.stored("workorders/2.json")
+        self.assertEqual((on_disk.ref, on_disk.digest), (revision.ref, revision.digest))
+        self.assertEqual(self.validate_run()["workorder"]["revision_seq"], 2)
+
+    def validate_run(self) -> dict[str, Any]:
+        return task_contract.validate_run(
+            self.root, self.run_ref, source_root=self.root
         )
 
-    def test_a_structural_defect_is_reported_before_the_guard(self) -> None:
+    def test_public_validation_accepts_the_chain(self) -> None:
+        self.assertEqual(self.validate_run()["run"]["run_id"], self.run_id)
+
+    def test_a_structural_defect_is_refused_without_writes(self) -> None:
+        decision, applicability = self.approve("d2")
         self.attempt("A", 2, "succeeded", claim={"base_commit": "abc"})
-        with self.assertRaisesRegex(ContractError, "^invalid claim record: A$"):
-            self.status()
+        before = self.files()
+        calls = {
+            "status": self.status,
+            "claim": lambda: self.claim("B"),
+            "revision": lambda: self.new_revision(
+                2, decision, applicability, [task("A"), task("B")]
+            ),
+            "validate_run": self.validate_run,
+        }
+        for name, call in calls.items():
+            with (
+                self.subTest(name),
+                self.assertRaisesRegex(ContractError, "^invalid claim record: A$"),
+            ):
+                call()
+        self.assertEqual(self.files(), before)
 
 
 if __name__ == "__main__":

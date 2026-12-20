@@ -210,7 +210,7 @@ Every read of the Run history (status, claims, results, revisions, `validate_run
 2. **Successor:** the preceding result is `failed` or `interrupted` (never `succeeded`, `cancelled` or missing); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease. A governing path present in both WorkOrders cannot change digest at the same checkpoint, even with a compatible assessment.
 3. **Result:** own task, attempt, sequence and the exact ref and digest of its claim.
 
-The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Until the consumers understand more than one attempt, a structurally valid history with a second claim is refused with `multiple attempts per task are not supported yet`, after validation and before any write, by every reader except result recording (which names its attempt) and the report, gate, status and Outcome readers (which account every attempt). Claiming and revision publication still refuse it.
+The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Every reader accepts a structurally valid history with several attempts: result recording names its attempt, and the report, gate, status and Outcome readers account every attempt.
 
 ### Report, gate and Outcome
 
@@ -295,8 +295,7 @@ A dependent claim or an Outcome consuming a success across changed bindings need
       "baseline_changed": "retry changes the base commit",
       "inputs_changed": "retry changes a governing input",
       "binding_moved_back": "retry binds an earlier WorkOrder or gate",
-      "duplicate_attempt": "attempt identity is not unique in the Run",
-      "retries_unsupported": "multiple attempts per task are not supported yet"
+      "duplicate_attempt": "attempt identity is not unique in the Run"
     },
     "carry_forward": {
       "invalid_carry_forward": "invalid carry-forward assessment",

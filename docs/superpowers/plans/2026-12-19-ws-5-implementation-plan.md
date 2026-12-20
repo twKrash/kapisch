@@ -1,6 +1,6 @@
 # WS-5 implementation plan
 
-**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (owner go-ahead 2026-12-19). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
+**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 in progress (owner go-ahead 2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
 **Governing design:** [WS-5 design](../specs/2026-12-18-ws-5-local-retry-design.md) (decisions a to l, sections 3, 8, 9). This plan records order, scope and the engineering choices made while implementing; it does not change the design.
 
 ## Slices
@@ -11,8 +11,8 @@
 | 2 | Attempt history and replay validation | done (`f94b679`) |
 | 3 | Attempt-addressed result recording | done (`324a58b`) |
 | 4 | Attempt-aware report, gate, Outcome, closure | done (`573f368`, `52ebd53`) |
-| 5 | Carry-forward and compatibility, historical replay | done |
-| 6 | Retry transition (first producer of claims 2 and 3) | planned |
+| 5 | Carry-forward and compatibility, historical replay | done (`b01403c`) |
+| 6 | Retry transition (first producer of claims 2 and 3) | in progress |
 | 7 | Recovery view, conformance matrix, locked status snapshot | planned |
 
 ## Slice 2: attempt history and replay validation (done, `f94b679`)
@@ -59,7 +59,7 @@
 
 **Verification.** `tests/core/test_multi_task_attempt_reports.py` over hand-built chains (valid shapes, one mutation per rule, lag, gate acceptance of the tip only, Outcome and closure with a cold-restart check), the updated interim-guard tests, then the full core suite and `code-gates`.
 
-## Slice 5: carry-forward, compatibility and historical replay (done)
+## Slice 5: carry-forward, compatibility and historical replay (done, `b01403c`)
 
 **Goal.** A coordinator assessment on a gate entry can say that a result or a checkpoint is still usable after the authority bound to a WorkOrder changed, and every consumer refuses to reuse it without one. Design section 5 and E17, E21. Engineering decisions; the design leaves the exact schema to implementation.
 
@@ -68,7 +68,7 @@
 - **What changed means.** A consumption needs an assessment when the target WorkOrder binds different authority than the WorkOrder the source claim bound: decision ref or digest, applicability ref or digest, or the governing-input set (`authority_binding`, `_multi_task_schema.py`). An unrelated revision (tasks only) needs none, so WS-4 Runs that never change authority behave as before.
 - **Entry shape.** An optional `carry_forward` on a gate task entry: `purpose` (`retry_checkpoint` or `reuse_result`), `verdict` (`compatible` or `incompatible`), `reason` (non-blank), `source_result_ref`, `source_result_digest`, `target_workorder_ref`, `target_workorder_digest`. Exact field set, no commit field.
 - **Binding to the report.** The source result must be one the judged report names for that task (the entry's own result or an `earlier_attempts` item) and a persisted result of that task. The target must be the WorkOrder the judged report names, and the task must still be in it. The report is not changed: it already names both. Purpose fits status: `reuse_result` needs a `succeeded` source, `retry_checkpoint` a `failed` or `interrupted` one. An `eligible` entry may carry only a `compatible` `reuse_result` for its accepted result.
-- **One module.** New `_multi_task_carry_forward.py` between the attempt view and the snapshot. It owns the entry check, the two consumption predicates (`authority_changed`, `carries`), `reuse_current` and the claim replay. It takes `History` and stored records, reads no Git and no Snapshot, so the snapshot can use it. The persisted-only rule that a retry may not move a governing path to a different digest lands in the chain validator (`_check_successor`), next to the baseline rule: with the same `base_commit` the bytes cannot differ, so no assessment may admit it (E6, E15).
+- **One module.** New `_multi_task_carry_forward.py` between the attempt view and the snapshot. It owns the entry check, the two consumption predicates (`authority_changed`, `carries`), `reuse_current` and the claim replay. It takes `History` and stored records, reads no Git and no Snapshot, so the snapshot can use it. The persisted-only rule that a retry may not move a governing path to a different digest lands in the chain validator (the cumulative `merge_governing_inputs` check in `_check_chain`), next to the baseline rule: with the same `base_commit` the bytes cannot differ, so no assessment may admit it (E6, E15).
 - **Gate validity is intrinsic.** A gate entry is judged against its own report, never against the head, so a later revision or supersession cannot make a stored gate unreadable. An `eligible` entry whose accepted result needs reuse under the report's WorkOrder must carry the matching `compatible` assessment, at publication and when the latest gate loads.
 - **Consumption is judged against the head.** Dependent admission (`readiness_reasons`) and the Outcome's head-eligible condition use the same `reuse_current(entry, history, head)`: unchanged authority needs nothing, changed authority needs a `compatible` `reuse_result` that names the accepted result and exactly the head. An assessment aimed at an older WorkOrder is stale and blocks. This closes today's bypass where an old accepted result releases a dependent after authority changed.
 - **Historical replay.** `_check_claim_gates` also replays every edge a claim consumed with changed authority: a retry's preceding result (`retry_checkpoint`) and each dependency's success (`reuse_result`). The gate the claim binds must carry the matching `compatible` assessment aimed at the claim's own WorkOrder; a null binding cannot. A later gate or revision never invalidates the claim. Edges with unchanged authority are not replayed (WS-4 behavior); a dependency without a persisted success has no edge to replay.
@@ -78,6 +78,36 @@
 **Out of scope.** The retry transition and its live checks (the checkpoint's governing inputs at the base commit, clean checkout), the recovery view rows 8 to 11, a coordinator helper that writes assessments, and replay of dependency eligibility for unchanged authority.
 
 **Verification.** `tests/core/test_multi_task_carry_forward.py` (entry rules one mutation at a time, gate publication and load, dependent admission and completion against no, stale, incompatible and compatible assessments, historical replay with a later gate and revision, the retry inputs rule, cold restart), the layer and contract tests, then the full core suite and `code-gates`.
+
+## Slice 6: retry transition
+
+**Goal.** `retry_task` publishes the second or third claim of a task in the same Run, under the existing Run lock, or publishes nothing. Every claim it publishes must be accepted by the persisted chain and gate validators after a cold restart. Design sections 3 to 6, E1 to E12 and E16 to E22. The recovery view and the scenario-style retry test stay in slice 7. Planned with an `oracle` pass on 2026-12-20; no owner question is open.
+
+**Choices** (engineering unless marked):
+
+- **API.** `retry_task(state_root, run_ref, task_id, *, source_root, workspace_id, capabilities, expected_result_ref, expected_result_digest, expected_workorder_ref, expected_workorder_digest) -> Stored`, exported from `multi_task.py`. The four expected values are required exact strings (no subclasses) and name the preceding result and the head WorkOrder. The caller supplies no slot, attempt identity, checkpoint, gate binding or `local_only` flag.
+- **One claim path.** `claim_task` and `retry_task` stay in `_multi_task_execution.py` and share one private path (owned capability declaration, lock, snapshot, readiness, live preflight, construction, publication). Only the retry path takes an immutable expectation value and resolves a predecessor. No optional `expected_* = None` on `claim_task`. If the module passes about 350 lines, both entry points move together to `_multi_task_claims.py`, leaving `_multi_task_execution.py` for results.
+- **One commit point.** Inside the lock: load one snapshot, check the request against it, resolve and verify HEAD, run the live checks, then `publish` once. `n` is the published claim count plus one. The claim is slot 1's field set plus `retry_of = {ref, digest}` (raw-byte digest of the stored preceding result), a fresh UUIDv7, its own `output_ref`, and the head and latest gate bindings.
+- **Predecessor and budget.** Expectations are compared with the task's tip, never an earlier matching result. The tip must be `failed` or `interrupted` [owner, decision i]. Every claim counts against `MAX_ATTEMPTS`, including a never-launched one [owner, decision b].
+- **Readiness.** `readiness_reasons` gains a keyword-only `retry=False` that omits only `ALREADY_CLAIMED`. Occupancy and workspace identity still apply.
+- **Checkpoint compatibility.** When `authority_changed` between the preceding claim's WorkOrder and the head, the latest validated gate must carry a `compatible` `retry_checkpoint` assessment for the exact preceding result and head (the slice 5 `carries` rule; the entry may stay ineligible). Dependencies independently need their eligible successes and any `reuse_result` assessments in that same gate. The claim binds that gate (both null only when none exists). Never search older gates; never use an ungated newer report.
+- **Governing inputs.** Before publication, apply the chain validator's cumulative governing-input rule to the claimed WorkOrders and the head, shared with `_check_chain` (not an adjacent-pair approximation). The head's governing inputs are then checked against the supplied checkout.
+- **Live preflight.** `source_root` must be a surviving checkout of the same repository as `state_root`. Resolve HEAD with `rev-parse --verify HEAD^{commit}` and require exact equality with the preceding claim's `base_commit` [owner, decision k]; no ancestry. Then adapter capabilities, workspace identity, occupancy and cleanliness with the same rules as a first claim [owner, decision j]. Failed partial work is never reset or cleaned. The kernel adds `local_execution_only` to every claim's effective requirements [owner, decision h].
+- **Restart and lost responses.** Live Git and adapter checks are admission-only; replay stays persisted-only, apart from the existing root validation. Publication is not idempotent: after a lost response the coordinator discovers the claim from the Run and never relaunches the worker.
+- **Refusal order** (new diagnostics in bold): closed Run; head WorkOrder mismatch (**`expected WorkOrder does not match the head`**); task not in head; no claim; open tip (`claim has no result`); result mismatch (**`expected result does not match the latest attempt`**); succeeded or cancelled (`attempt is not retryable`); budget (`attempt limit exceeded`); persisted readiness; governing-input conflict (`retry changes a governing input`); missing assessment (**`retry needs a current checkpoint assessment`**); base commit (`retry changes the base commit`); head inputs; capabilities; workspace identity and occupancy; dirty checkout. The UUID is allocated only after every check.
+- **Boundary and contract.** Delete `require_single_attempts`, `RETRIES_UNSUPPORTED`, every `allow_retries` switch and call-site argument. `record_attempt_result` already ends slots 2 and 3, so no new result producer. Add `claims/<n>` to `retry_task` and `results/<n>` to `record_attempt_result` for `n > 1` in the prose table and the machine-checked contract; `test_package.py` asserts the exact producer mapping, not only an allowlist.
+
+**Out of scope.** The recovery view, the locked public status read, the full conformance matrix and the one scenario-style retry test (slice 7); a coordinator helper or worker launcher; automatic retry; workspace provisioning or reset; remote-effect reconciliation; changes to the legacy single-task path, the approval model, the format marker or the persistence protocol.
+
+**Order** (each step leaves the full core suite green; tests first):
+
+1. Lift the interim boundary with no producer: replace the interim guard tests with valid-chain and malformed-chain tests through claim, revision and `validate_run`; delete the guard and the `allow_retries` plumbing.
+2. Extract the shared first-claim path and the `retry=False` readiness mode with no behavior change.
+3. Make the checkpoint predicate and the cumulative candidate-input check shared and testable on their own; allow the freshness helper to take a resolved commit.
+4. Publish `retry_task` with its contract rows and exact-map test.
+5. Ordering, contention and restart through the producer: E16 both orders, removal and reintroduction, linked worktree, competing requests, lost response, historical gate.
+
+**Verification.** `tests/core/test_multi_task_retry.py`: one refusal at a time on an otherwise admissible history, asserting the exact diagnostic and unchanged Run bytes; both retry slots, exhaustion, stale expectations, lost responses, competing requests, checkpoint, clean primary and linked checkouts, local-only declarations, occupancy, changed authority with simultaneous dependency and retry assessments, historical gate replay. Reuse the attempt, result, report and carry-forward suites. Then the contract, diagnostic and import-layer tests, the full core suite and `scripts/run-code-gates.sh`. Mutation risks to cover: independent ref and digest comparisons, `>=` versus `>` on the budget, readiness filtered too broadly, `failed` versus `interrupted`, baseline equality versus ancestry, index-only dirt, byte-level no-write assertions.
 
 ## Slice 7: recovery view, conformance matrix, locked status snapshot (planned)
 
