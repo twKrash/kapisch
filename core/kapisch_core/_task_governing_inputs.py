@@ -12,10 +12,18 @@ from ._task_artifacts import _DIGEST, _REF, ContractError, _resolve
 
 
 def _git_environment() -> dict[str, str]:
-    """Drop inherited GIT_* overrides so Git resolves only the explicit root."""
-    return {
+    """Drop inherited GIT_* overrides so Git resolves only the explicit root.
+
+    Replacement objects and lazy promisor fetches are disabled: an exact
+    baseline must read the objects actually present, never a substituted or
+    network-retrieved view.
+    """
+    env = {
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
     }
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
 
 
 def _git(root: Path, *args: str) -> str:
@@ -60,14 +68,16 @@ def _validated_input_record(item: Any) -> tuple[str, str]:
     return ref, digest
 
 
-def _validate_current_input(root: Path, ref: str, digest: str) -> None:
+def _validate_current_input(
+    root: Path, ref: str, digest: str, commit: str = "HEAD"
+) -> None:
     path = _resolve(root / ref, "governing input")
     if not path.is_relative_to(root):
         raise ContractError("governing Git input escapes project root")
     _git(root, "ls-files", "--error-unmatch", "--", ref)
     try:
         current = path.read_bytes()
-        committed = _git_bytes(root, "show", f"HEAD:{ref}")
+        committed = _git_bytes(root, "show", f"{commit}:{ref}")
         staged = _git_bytes(root, "show", f":{ref}")
     except OSError as exc:
         raise ContractError("current governing inputs require reassessment") from exc
@@ -104,6 +114,8 @@ def merge_governing_inputs(bound: dict[str, str], inputs: Any) -> dict[str, str]
     return merged
 
 
-def _validate_governing_inputs(source_root: Path, inputs: Any) -> None:
+def _validate_governing_inputs(
+    source_root: Path, inputs: Any, commit: str = "HEAD"
+) -> None:
     for ref, digest in _validated_governing_inputs(inputs):
-        _validate_current_input(source_root, ref, digest)
+        _validate_current_input(source_root, ref, digest, commit)

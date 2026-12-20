@@ -1,6 +1,6 @@
 # WS-5 implementation plan
 
-**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done (`b225f36`), slice 7 done (2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead. No commit hash is recorded for slices 6 and 7 (owner, 2026-12-20): hashes serve no purpose here.
+**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done, slice 7 done (2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead. No commit hash is recorded for slices 6 and 7 (owner, 2026-12-20): hashes serve no purpose here.
 **Governing design:** [WS-5 design](../specs/2026-12-18-ws-5-local-retry-design.md) (decisions a to l, sections 3, 8, 9). This plan records order, scope and the engineering choices made while implementing; it does not change the design.
 
 ## Slices
@@ -124,9 +124,11 @@
 
 **Done so far:** locked read; recovery view (`tests/core/test_multi_task_recovery.py`, every row, and every "not eligible" row also checks `retry_task` refuses and writes nothing); the one scenario-style retry test (`tests/core/test_multi_task_retry_scenario.py`: fail, retry, succeed, report, gate, close, fresh process at every boundary, dependent released, failed attempt kept byte for byte).
 
+**Full WS-5 review** (standalone `kapisch-reviewer`, 2026-12-20, `f1b3d2a..83b5327`): findings WS5-PR-001 and 002 (P1: result publication must own a plain-JSON report before validation and acknowledgement; result `workspace_id` must be an exact built-in string), 003 (P1: admission reads governing inputs at the resolved commit, disables replacement objects and lazy fetches, and revalidates repository identity and HEAD before publication), 004 (P2: missing dependency reuse assessment gives the report/gate or replacement action independently of eligibility), 005 (P2: caller input serialization happens before the exclusive lock, with its failure raised inside in order), 006 (blocking conformance tests added), 007 (weak enum and report-currentness assertions fixed) and 008 (contract/schema wording, plan and tracker reconciled) were fixed with regression tests. The blocking tests cover E5 staged governing input, missing Git object, replaced object, checkout interleaving; E8 invalid predecessor at a closed restart; E10 supersession and gate withdrawal with a claimed dependent; E11 crash residue and lost claim response; E20 adapter terminal facts; E21/E23 outdated checkpoint target and recovery; and the new admission recheck. Deferred as bounded test-only gaps: static removed/foreign checkout cases, divergent commit, E7 exhausted task removed then Outcome, E13 other focused fresh-process cases, E14 expanded-API retry through dispatch, E18 issue independence for a retried task, E20 cancellation then a new task ID and production adapter classification enforcement, E23 removal with an open initial claim and unrelated later revision.
+
 **Review** (standalone `kapisch-reviewer`, 2026-12-20, over slice 6 fixes plus part 1): WS5-S6-007 stayed open (an unownable declaration fell through to the caller's object; now it is replaced by an empty declaration and refused at the capability check, with a duplicate-serialized-key test on claim and retry), WS5-S7-001 (a rejected dependency reuse now gives `replace_task`; `reuse_rejected`) and WS5-S7-002 (the scenario checks a fresh process after every publication, splits the final report and gate, asserts B stays blocked until the gate and that no authority file changed) were fixed. Accepted: S7-003 (status takes the Run lock, which needs writable lock storage that Run creation already establishes; documented in the contract, no new error translation), S7-004 (test-strength nits; the retry's effect is asserted by the retry suite and the scenario).
 
-**Conformance matrix** (design section 9, E1 to E23; modules are `tests/core/test_multi_task_<name>.py`; `retry`, `recovery`, `matrix` and `scenario` mean `retry`, `recovery`, `retry_matrix` and `retry_scenario`). Coverage came from an `oracle` read of the suites on 2026-12-20, plus the slice 7 tests:
+**Conformance matrix** (design section 9, E1 to E23; modules are `tests/core/test_multi_task_<name>.py`; `retry`, `recovery`, `matrix`, `scenario` and `conformance` mean `retry`, `recovery`, `retry_matrix`, `retry_scenario` and `conformance_gaps`). Coverage came from an `oracle` read of the suites on 2026-12-20, plus the slice 7 tests:
 
 | Case | Covered by | Not covered |
 | --- | --- | --- |
@@ -134,27 +136,27 @@
 | E2 | matrix (a failed write in a dirty primary checkout: the retry from it is refused, the one from a clean linked checkout is admitted, and the primary's tracked, staged and untracked state is unchanged); retry | |
 | E3 | retry (three claims); attempt_reports (the tip closes the Run) | |
 | E4 | retry (open claim); recovery (`open_claim`) | |
-| E5 | retry (moved checkpoint, index-only dirt, occupancy); recovery (`inputs_changed`); records (frozen entry) | stale staged governing input at retry, divergent or missing Git object, removed or foreign checkout |
+| E5 | retry (moved checkpoint, index-only dirt, occupancy); recovery (`inputs_changed`); records (frozen entry); conformance (stale staged governing input, missing object); execution (replacement object, checkout interleaving) | divergent commit, static removed or foreign checkout |
 | E6 | carry_forward; retry (changed authority and digest); recovery (`authority`) | |
 | E7 | retry (budget kept across removal after two attempts); recovery (`exhausted`); matrix (reintroducing an exhausted task keeps it exhausted) | a Run unblocked by removal reaching an Outcome with the exhausted task removed |
-| E8 | execution and retry (local-only declaration, owned copy); attempts | invalid predecessor at a closed restart |
+| E8 | execution and retry (local-only declaration, owned copy); attempts; conformance (missing, unsupported and blank-reason predecessor local-only declaration at a closed restart) | |
 | E9 | result_attempts | |
-| E10 | execution (superseded, withdrawn gate); recovery | already-claimed dependent kept while a new one is denied, per transition |
-| E11 | store; result_attempts; scenario (fresh process at every boundary from the first claim) | crash injection between records, lost claim response |
+| E10 | execution (superseded, withdrawn gate); recovery; conformance (claimed dependent kept while a new one is denied, both transitions) | |
+| E11 | store; result_attempts; scenario (fresh process at every boundary from the first claim); conformance (crash residue, lost retry response) | |
 | E12 | retry (barrier-synchronized contenders); matrix (revision against retry) | |
-| E13 | scenario; status_lock | the other focused cases check status only |
-| E14 | task_contract dispatch tests | the public one-node retry through dispatch |
+| E13 | scenario; status_lock | the other focused cases check status only (deferrable) |
+| E14 | task_contract dispatch tests | the public one-node retry through dispatch (deferrable) |
 | E15 | attempts; store; validation; carry_forward | |
 | E16 | retry; records; matrix (both orders with the revision asserted, concurrent, unresolved claim on a removed task) | |
 | E17 | carry_forward | |
-| E18 | retry; recovery (readiness blockers) | direct, transitive and unrelated issue independence for a retried task |
+| E18 | retry; recovery (readiness blockers) | direct, transitive and unrelated issue independence for a retried task (deferrable) |
 | E19 | attempt_reports; aggregation; store | |
-| E20 | retry (interrupted, cancellation wins); carry_forward; recovery (`cancelled`) | deterministic adapter stop classification, cancelled then a new task ID |
+| E20 | retry (interrupted, cancellation wins); carry_forward; recovery (`cancelled`); conformance (adapter terminal facts) | portable adapter stop-classification enforcement and cancelled then a new task ID (deferrable) |
 | E21 | carry_forward (historical replay) | |
 | E22 | execution; retry; matrix | |
-| E23 | recovery (every row, every blocked row also refused by `retry_task`; stale and rejected assessments; cancelled before exhausted); matrix (removed task with an open retry claim keeps the adapter action and occupancy, refuses closure, then closes after the result, report and gate) | removal of a task with an open *initial* claim, an unrelated later revision, an outdated assessment target for a checkpoint |
+| E23 | recovery (every row, every blocked row also refused by `retry_task`; stale and rejected assessments; cancelled before exhausted); matrix (removed task with an open retry claim keeps the adapter action and occupancy, refuses closure, then closes after the result, report and gate); conformance (outdated checkpoint target) | removal of a task with an open *initial* claim, an unrelated later revision (deferrable) |
 
-**Remaining, test-only (owner decision pending whether to write them now or defer):** crash injection between records and the lost claim response; Git interleavings (the Run lock serializes Run writers, not independent Git operations); removal with an open *initial* claim; stale staged governing input at retry; a divergent or missing Git object and a removed or foreign checkout; an invalid predecessor at a closed restart; an already-claimed dependent kept while a new one is denied; the public one-node retry through dispatch; direct, transitive and unrelated issue independence for a retried task; deterministic adapter stop classification and cancellation followed by a new task ID; an outdated checkpoint assessment target and an unrelated later revision. Each is a bounded focused test group; no design change or known production change is needed. The other "Not covered" cells above are covered by the listed gaps. Tracker updated to `IMPLEMENTED / AWAITING REVIEW`; never DONE before a verified merge.
+**Remaining, test-only (deferred pending owner decision):** static removed or foreign checkout cases, divergent commit, E7 exhausted task removed then Outcome, E13 other focused fresh-process cases, E14 expanded-API retry through dispatch, E18 issue independence for a retried task, E20 cancellation then a new task ID and portable adapter stop-classification enforcement, E23 removal with an open initial claim and unrelated later revision. Each is a bounded focused test group; no design change is required. The full review's blocking cases are now covered above. Tracker updated to `IMPLEMENTED / AWAITING REVIEW` after the fixes; never DONE before a verified merge.
 
 ## Python 3.14
 

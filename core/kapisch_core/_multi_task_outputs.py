@@ -103,8 +103,8 @@ def workspace_changes(source: Path, base_commit: str) -> list[tuple[str, str]]:
     return [(kind, path) for path, kind in sorted(changes.items())]
 
 
-def has_staged_changes(source: Path) -> bool:
-    """Whether the index differs from HEAD outside ``.kapisch/`` (claim admission only)."""
+def has_staged_changes(source: Path, base_commit: str) -> bool:
+    """Whether the index differs from ``base_commit`` outside ``.kapisch/``."""
     code, _ = _git_code(
         source,
         GIT_DIFF_FAILED,
@@ -112,6 +112,7 @@ def has_staged_changes(source: Path) -> bool:
         "--cached",
         "--quiet",
         "--no-ext-diff",
+        base_commit,
         "--",
         ".",
         _EXCLUDE_KAPISCH,

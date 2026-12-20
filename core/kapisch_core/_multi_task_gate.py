@@ -22,7 +22,7 @@ from ._multi_task_status import DECISION_SET_STALE, current_decision_set
 from ._multi_task_store import (
     Stored,
     open_for_write,
-    owned_json,
+    owned_json_outcome,
     publish,
     slot_number,
 )
@@ -147,8 +147,12 @@ def record_gate(
 ) -> Stored:
     """Publish the gate judging report ``n`` as ``gates/<n>.json``."""
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(gate)
     with open_for_write(run):
-        gate = owned_json(gate)
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        gate = owned
         snap = load_snapshot(run)
         report = _judged_report(snap, gate)
         number = slot_number(report)

@@ -18,7 +18,7 @@ from ._multi_task_store import (
     Stored,
     TaskRecords,
     open_for_write,
-    owned_json,
+    owned_json_outcome,
     publish,
 )
 from ._task_artifacts import ContractError, _load_with_digest, _required_text, _resolve
@@ -127,8 +127,12 @@ def record_aggregation(
 ) -> Stored:
     """Publish report ``sequence`` as the next slot; it may lag persisted state."""
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(report)
     with open_for_write(run):
-        report = owned_json(report)
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        report = owned
         snap = load_snapshot(run)
         sequence = report.get("sequence")
         if type(sequence) is int and 1 <= sequence <= len(snap.reports):

@@ -11,7 +11,7 @@ import hashlib
 import unittest
 from typing import Any
 
-from kapisch_core._multi_task_carry_forward import reuse_rejected
+from kapisch_core._multi_task_carry_forward import reuse_assessment as reuse_state
 from kapisch_core._multi_task_records import History
 from kapisch_core._multi_task_store import Attempt, Stored, TaskRecords
 from kapisch_core.task_contract import ContractError
@@ -168,6 +168,15 @@ class DependencyRecoveryTests(DependentBase, RecoveryBase):
     def test_an_unassessed_dependency_reuse_is_the_blocker(self) -> None:
         self.expect("D", False, NOT_REUSED, "publish_report_and_gate")
         self.gate(dependency="pending", checkpoint=True)
+        self.expect("D", False, NOT_ELIGIBLE, "publish_report_and_gate")
+
+    def test_a_pending_dependency_with_a_compatible_assessment_has_no_action(
+        self,
+    ) -> None:
+        self.publish_report(2)
+        entry = gate_task("P", "pending")
+        entry["carry_forward"] = reuse_assessment(self.good, self.head)
+        self.publish_gate(2, [entry, gate_task("D", "ineligible")])
         self.expect("D", False, NOT_ELIGIBLE)
 
     def test_a_current_ungated_report_asks_for_a_gate(self) -> None:
@@ -201,25 +210,25 @@ class DependencyRecoveryTests(DependentBase, RecoveryBase):
     def test_a_rejection_aimed_at_an_older_head_is_stale(self) -> None:
         self.reject_reuse(2, self.head)
         self.revise([task("P"), task("D", depends_on=["P"])], number=3)
-        self.expect("D", False, NOT_ELIGIBLE)
+        self.expect("D", False, NOT_ELIGIBLE, "publish_report_and_gate")
 
 
-class ReuseRejectedTests(unittest.TestCase):
-    """A dependency with no claim or no result has nothing to reject."""
+class ReuseAssessmentTests(unittest.TestCase):
+    """A dependency with no claim or no result has no reuse verdict."""
 
-    def rejected(self, tasks: dict[str, TaskRecords]) -> bool:
+    def state(self, tasks: dict[str, TaskRecords]) -> str | None:
         history = History(revisions=[], applicability=[], decisions={}, tasks=tasks)
         incompatible = {
             "carry_forward": {"purpose": "reuse_result", "verdict": "incompatible"}
         }
-        return reuse_rejected(history, {"P": incompatible}, ["P"], Stored("w", "d", {}))
+        return reuse_state(history, {"P": incompatible}, ["P"], Stored("w", "d", {}))
 
-    def test_a_dependency_without_a_claim_is_not_rejected(self) -> None:
-        self.assertFalse(self.rejected({}))
+    def test_a_dependency_without_a_claim_has_no_verdict(self) -> None:
+        self.assertIsNone(self.state({}))
 
-    def test_a_dependency_with_an_open_claim_is_not_rejected(self) -> None:
+    def test_a_dependency_with_an_open_claim_has_no_verdict(self) -> None:
         open_claim = TaskRecords((Attempt(Stored("c", "d", {})),))
-        self.assertFalse(self.rejected({"P": open_claim}))
+        self.assertIsNone(self.state({"P": open_claim}))
 
 
 class ClosedRunRecoveryTests(RecoveryBase):

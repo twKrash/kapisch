@@ -220,21 +220,32 @@ def checkpoint_rejected(
     return _verdict(entry, _RETRY, result, target) == "incompatible"
 
 
-def reuse_rejected(
+def reuse_assessment(
     history: History,
     entries: dict[str, dict[str, Any]],
     dependencies: list[str],
     target: Stored,
-) -> bool:
-    """Whether the latest gate says, for this exact edge, a dependency's result is unusable."""
+) -> str | None:
+    """The dependency reuse assessment state at ``target``, independent of eligibility.
+
+    ``"incompatible"`` for an exact current negative verdict, ``"missing"`` for a
+    needed assessment with no current compatible one, otherwise ``None``.
+    """
+    missing = False
     for dependency in dependencies:
         records = history.tasks.get(dependency)
         tip = records.tip if records else None
-        if tip is not None and tip.result is not None:
-            entry = entries.get(dependency, {})
-            if _verdict(entry, _REUSE, tip.result, target) == "incompatible":
-                return True
-    return False
+        result = tip.result if tip is not None else None
+        if result is None or result.record["status"] != "succeeded":
+            continue
+        if not authority_changed(history, tip.claim, target):
+            continue
+        verdict = _verdict(entries.get(dependency, {}), _REUSE, result, target)
+        if verdict == "incompatible":
+            return "incompatible"
+        if verdict != "compatible":
+            missing = True
+    return "missing" if missing else None
 
 
 def _sources(

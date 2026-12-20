@@ -14,7 +14,7 @@ from ._multi_task_attempts import MAX_ATTEMPTS, RETRYABLE_STATUSES, inputs_compa
 from ._multi_task_carry_forward import (
     checkpoint_current,
     checkpoint_rejected,
-    reuse_rejected,
+    reuse_assessment,
 )
 from ._multi_task_snapshot import Snapshot, head_tasks
 from ._multi_task_status import (
@@ -77,9 +77,12 @@ def _readiness_action(
     snap: Snapshot, head: Stored, task: dict[str, Any], reasons: list[str]
 ) -> str | None:
     """Row 10: a rejected dependency reuse needs a human; a missing one, a gate."""
-    if reuse_rejected(snap.history, gate_entries(snap), task["depends_on"], head):
+    state = reuse_assessment(snap.history, gate_entries(snap), task["depends_on"], head)
+    if state == "incompatible":
         return REPLACE_TASK
-    if any(reason.startswith(REUSE_NOT_ASSESSED) for reason in reasons):
+    if state == "missing" or any(
+        reason.startswith(REUSE_NOT_ASSESSED) for reason in reasons
+    ):
         return _assessment_action(snap)
     return None
 

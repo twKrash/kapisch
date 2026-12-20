@@ -32,11 +32,12 @@ from ._multi_task_store import (
     TaskRecords,
     open_for_write,
     owned_json,
+    owned_json_outcome,
     publish,
-    require_object,
 )
 from ._task_artifacts import ContractError, _required_id
 from ._task_governing_inputs import _git, _validate_governing_inputs
+from ._task_roots import _validated_roots
 from .task_contract import _validate_capabilities
 
 WORKSPACE_OCCUPIED = "workspace is occupied by an open claim"
@@ -44,6 +45,7 @@ DIRTY_WORKSPACE = "workspace has uncommitted changes"
 NO_CLAIM = "task has no claim"
 WORKSPACE_MISMATCH = "workspace_id does not match the claim"
 INVALID_ATTEMPT_REPORT = "invalid attempt report"
+ADMISSION_CHANGED = "workspace changed during admission"
 UNKNOWN_ATTEMPT = "claim binding does not name an attempt of the task"
 RESULT_CONFLICT = "report conflicts with the recorded result"
 EXPECTED_WORKORDER = "expected WorkOrder does not match the head"
@@ -134,7 +136,7 @@ def _preflight(
         raise ContractError(
             f"{_multi_task_attempts.BASELINE_CHANGED}: {task['task_id']}"
         )
-    _validate_governing_inputs(run.source, head.record["governing_inputs"])
+    _validate_governing_inputs(run.source, head.record["governing_inputs"], base_commit)
     _validate_capabilities(
         {
             "required_capabilities": [
@@ -152,9 +154,19 @@ def _preflight(
     )
     # A clean checkout makes the commit stand for the Git baseline (tracked and
     # non-ignored files), for read and write tasks; other inputs are not covered.
-    if workspace_changes(run.source, base_commit) or has_staged_changes(run.source):
+    if workspace_changes(run.source, base_commit) or has_staged_changes(
+        run.source, base_commit
+    ):
         raise ContractError(DIRTY_WORKSPACE)
     return base_commit
+
+
+def _confirm_checkout(run: Any, base_commit: str) -> None:
+    """Repository identity and HEAD are still what admission resolved, before publish."""
+    _validated_roots(run.state, run.source)
+    head = _git(run.source, "rev-parse", "--verify", "HEAD^{commit}")
+    if head != base_commit:
+        raise ContractError(ADMISSION_CHANGED)
 
 
 def _admit(snap: Snapshot, task_id: str, expected: _Expected | None) -> Attempt | None:
@@ -226,6 +238,7 @@ def _publish_claim(
         )  # readiness refuses a task without a head WorkOrder
         task = task_entries(snap.head.record)[task_id]
         base_commit = _preflight(run, snap, task, workspace_id, capabilities, prior)
+        _confirm_checkout(run, base_commit)
         slot = len(snap.history.tasks.get(task_id, TaskRecords()).attempts) + 1
         facts = {
             "attempt_seq": slot,
@@ -282,9 +295,8 @@ def retry_task(
     )
 
 
-def _checked_report(report: Any) -> dict[str, Any]:
-    # Own the validated report: the caller's mapping may change before publish.
-    report = dict(require_object(report))
+def _checked_report(report: dict[str, Any]) -> dict[str, Any]:
+    """The owned report has both the exact fields and valid values."""
     if set(report) != _REPORT_FIELDS or not valid_report(report):
         raise ContractError(INVALID_ATTEMPT_REPORT)
     return report
@@ -333,14 +345,20 @@ def record_attempt_result(
     recollected, so a stale call cannot record a later attempt's workspace facts.
     """
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(report)
     with open_for_write(run):
-        report = _checked_report(report)
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        report = _checked_report(owned)
         snap = load_snapshot(run)
         records = snap.history.tasks.get(task_id) if type(task_id) is str else None
         if records is None or records.tip is None:
             raise ContractError(NO_CLAIM)
         slot, attempt = _named_attempt(records, claim_ref, claim_digest)
         claim = attempt.claim
+        exact_id = workspace_id if type(workspace_id) is str else None
+        _required_id({"id": exact_id}, "id", "workspace identity")
         if workspace_id != claim.record["workspace_id"]:
             raise ContractError(WORKSPACE_MISMATCH)
         if slot < len(records.attempts):

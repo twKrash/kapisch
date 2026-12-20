@@ -13,7 +13,7 @@ from unittest import mock
 
 import test_multi_task_attempts as chains
 from kapisch_core.task_contract import ContractError
-from multi_task_fixtures import task, write_json, write_task
+from multi_task_fixtures import DistinctKey, task, write_json, write_task
 
 REPORT = {"status": "failed", "worker_invoked": True, "reason": "fixture"}
 
@@ -25,6 +25,23 @@ class AlwaysEqual(str):
         return True
 
     __hash__ = str.__hash__
+
+
+class BogusStatus(str):
+    """Compares and hashes like ``failed`` while serializing as another value."""
+
+    def __eq__(self, other: object) -> bool:
+        return other == "failed" or str.__eq__(self, other)
+
+    def __hash__(self) -> int:
+        return hash("failed")
+
+
+class LyingBlank(str):
+    """A blank string whose ``strip()`` claims a value."""
+
+    def strip(self, *args: object) -> str:
+        return "fixture"
 
 
 class ResultAttemptCase(chains.ChainCase):
@@ -108,6 +125,21 @@ class LatestAttemptTests(ResultAttemptCase):
         self.assertEqual(written.record["attempt_seq"], 3)
         self.validate()
 
+    def test_a_report_subclass_cannot_publish_unvalidated_bytes(self) -> None:
+        self.refuses_record(
+            "invalid attempt report", 2, {**REPORT, "status": BogusStatus("bogus")}
+        )
+        self.refuses_record(
+            "invalid attempt report", 2, {**REPORT, "reason": LyingBlank(" ")}
+        )
+        self.refuses_record(
+            "duplicate JSON object key: status",
+            2,
+            {**REPORT, DistinctKey("status", 2): "failed"},
+        )
+        self.assertFalse((self.run_dir / "tasks/A/results/2.json").exists())
+        self.validate()
+
     def test_the_published_result_keeps_the_report_and_binding_that_were_validated(
         self,
     ) -> None:
@@ -181,6 +213,15 @@ class EarlierAttemptTests(ResultAttemptCase):
                     {**REPORT, field: value},
                 )
 
+    def test_a_subclass_cannot_acknowledge_a_conflicting_historical_report(
+        self,
+    ) -> None:
+        self.refuses_record(
+            "report conflicts with the recorded result",
+            1,
+            {**REPORT, "status": BogusStatus("succeeded")},
+        )
+
     def test_an_interior_attempt_of_a_longer_chain_is_acknowledged(self) -> None:
         self.chain("A", "failed", "interrupted", None)
         report = {**REPORT, "status": "interrupted"}
@@ -191,6 +232,9 @@ class EarlierAttemptTests(ResultAttemptCase):
         self.attempt("A", 2, None, claim={"workspace_id": "ws-2"})
         self.refuses_record(
             "workspace_id does not match the claim", 1, workspace_id="ws-2"
+        )
+        self.refuses_record(
+            "invalid workspace identity", 1, workspace_id=AlwaysEqual("ws-1")
         )
         self.assertEqual(self.record(1).record["attempt_seq"], 1)
 
@@ -269,6 +313,9 @@ class NoCollectionTests(ResultAttemptCase):
         )
         self.refuses_record(
             "workspace_id does not match the claim", 2, workspace_id="x"
+        )
+        self.refuses_record(
+            "invalid workspace identity", 2, workspace_id=AlwaysEqual("ws-2")
         )
         self.assert_nothing_collected()
 

@@ -110,8 +110,21 @@ def owned_json(value: Any) -> dict[str, Any]:
             _serialize_json(record, SERIALIZE_FAILED),
             object_pairs_hook=_object_without_duplicate_keys,
         )
-    except json.JSONDecodeError as exc:
+    except ContractError:
+        raise
+    except Exception as exc:  # caller mapping callbacks; not process control
         raise ContractError(SERIALIZE_FAILED) from exc
+
+
+def owned_json_outcome(
+    value: Any,
+) -> tuple[dict[str, Any] | None, ContractError | None]:
+    """Convert before taking a lock, so caller callbacks cannot reenter it; the
+    failure is raised inside, at its place in the refusal order."""
+    try:
+        return owned_json(value), None
+    except ContractError as exc:
+        return None, exc
 
 
 def locked(run: RunPaths) -> ContextManager[None]:

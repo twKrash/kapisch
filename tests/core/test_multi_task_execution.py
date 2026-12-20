@@ -15,6 +15,7 @@ from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
     CAPABILITIES,
     MultiTaskCase,
+    add_linked_worktree,
     gate_task,
     git,
     task,
@@ -207,6 +208,60 @@ class ReadinessTests(ExecutionCase):
     def test_stale_governing_input(self) -> None:
         (self.root / "docs/spec.md").write_text("changed\n")
         self.refuses("current governing inputs require reassessment", self.claim, "A")
+
+    def changed_head_commit(self) -> str:
+        """A descendant commit that changes the governing input, made elsewhere."""
+        linked = add_linked_worktree(self.root, self.scratch / "linked")
+        (linked / "docs/spec.md").write_text("changed on a descendant\n")
+        git(linked, "commit", "-qam", "change governing input")
+        return git(linked, "rev-parse", "HEAD")
+
+    def test_admission_reads_the_resolved_commit_and_rechecks_head(self) -> None:
+        from kapisch_core import _multi_task_execution as execution
+
+        changed = self.changed_head_commit()
+        original = execution._validate_governing_inputs
+
+        def move_head(*args: Any, **kwargs: Any) -> None:
+            # The commit was resolved before this call; HEAD moves to a descendant
+            # whose governing input differs while the index and worktree stay clean.
+            git(self.root, "update-ref", "HEAD", changed)
+            original(*args, **kwargs)
+
+        with mock.patch.object(
+            execution, "_validate_governing_inputs", side_effect=move_head
+        ):
+            self.refuses("workspace changed during admission", self.claim, "A")
+        self.assertFalse((self.run_dir / "tasks/A/claims/1.json").exists())
+
+    def test_a_replacement_object_cannot_substitute_a_governing_input(self) -> None:
+        changed = self.changed_head_commit()
+        head = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "replace", head, changed)
+        claim = self.claim("A")
+        self.assertEqual(claim.record["attempt_seq"], 1)
+
+    def test_admission_rechecks_the_repository_mapping(self) -> None:
+        from kapisch_core import _multi_task_execution as execution
+
+        def replace_git(*_args: Any, **_kwargs: Any) -> bool:
+            # After the last cleanliness check, the checkout stops being the
+            # repository admission validated.
+            (self.root / ".git").rename(self.root / ".git-moved")
+            return False
+
+        with mock.patch.object(
+            execution, "has_staged_changes", side_effect=replace_git
+        ):
+            self.refuses("invalid state_root/source_root mapping", self.claim, "A")
+        self.assertFalse((self.run_dir / "tasks/A/claims/1.json").exists())
+
+    def test_git_checks_disable_replacement_objects_and_lazy_fetch(self) -> None:
+        from kapisch_core._task_governing_inputs import _git_environment
+
+        env = _git_environment()
+        self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+        self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
 
     def test_unsupported_capability(self) -> None:
         self.refuses(

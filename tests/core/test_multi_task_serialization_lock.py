@@ -1,0 +1,207 @@
+"""Caller-owned inputs are serialized before the Run lock, so a mapping callback
+that reads status cannot reenter the lock and block."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+from kapisch_core import multi_task
+from kapisch_core.task_contract import ContractError
+from multi_task_fixtures import MultiTaskCase, gate_task, task, write_json
+
+SCRIPT = """
+import json, sys
+from kapisch_core import multi_task
+
+root, run_ref, operation, payload_path = sys.argv[1:5]
+with open(payload_path, encoding="utf-8") as handle:
+    payload = json.load(handle)
+
+
+called = []
+
+
+class Reentrant(dict):
+    def items(self):
+        multi_task.multi_task_status(root, run_ref, source_root=root)
+        called.append("called")
+        return super().items()
+
+
+if operation == "gate":
+    multi_task.record_gate(root, run_ref, Reentrant(payload), source_root=root)
+elif operation == "report":
+    multi_task.record_aggregation(
+        root, run_ref, Reentrant(payload), source_root=root
+    )
+else:
+    multi_task.record_attempt_result(
+        root,
+        run_ref,
+        "A",
+        Reentrant(payload["report"]),
+        source_root=root,
+        workspace_id="ws-1",
+        claim_ref=payload["claim_ref"],
+        claim_digest=payload["claim_digest"],
+    )
+print(json.dumps(called))
+"""
+
+
+class SerializationLockTests(MultiTaskCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.start([task("A")])
+        self.claim("A")
+        self.result = self.finish("A")
+        self.report = self.publish_report(1)
+
+    def files(self) -> dict[str, bytes]:
+        return {
+            str(path.relative_to(self.run_dir)): path.read_bytes()
+            for path in self.run_dir.rglob("*")
+            if path.is_file()
+        }
+
+    def runs_without_blocking(self, operation: str, payload: dict[str, Any]) -> None:
+        path = self.scratch / f"{operation}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        package_root = str(Path(str(multi_task.__file__)).resolve().parent.parent)
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                SCRIPT,
+                str(self.root),
+                self.run_ref,
+                operation,
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={
+                **os.environ,
+                "PYTHONPATH": package_root,
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), ["called"])
+
+    def test_gate_serialization_can_read_status(self) -> None:
+        gate = {
+            "report_ref": self.report.ref,
+            "report_digest": self.report.digest,
+            "tasks": [gate_task("A", "eligible", self.result)],
+            "issues": [],
+        }
+        self.runs_without_blocking("gate", gate)
+        written = self.stored("gates/1.json")
+        self.assertEqual(written.record["report_ref"], self.report.ref)
+
+    def test_aggregation_serialization_can_read_status(self) -> None:
+        self.runs_without_blocking("report", {**self.report.record, "sequence": 2})
+        self.assertEqual(self.stored("aggregations/2.json").record["sequence"], 2)
+
+    def test_raising_callbacks_keep_refusal_order(self) -> None:
+        class Raising(dict):
+            def items(self):
+                raise RuntimeError("caller callback failed")
+
+        gate = {
+            "report_ref": self.report.ref,
+            "report_digest": self.report.digest,
+            "tasks": [gate_task("A", "eligible", self.result)],
+            "issues": [],
+        }
+        result = {"status": "failed", "worker_invoked": True, "reason": "fixture"}
+        calls = (
+            (
+                "record_aggregation",
+                lambda r: self.api("record_aggregation", Raising(r)),
+            ),
+            ("record_gate", lambda r: self.api("record_gate", Raising(r))),
+            (
+                "record_attempt_result",
+                lambda r: self.api(
+                    "record_attempt_result",
+                    "A",
+                    Raising(r),
+                    workspace_id="ws-1",
+                    claim_ref="x",
+                    claim_digest="y",
+                ),
+            ),
+        )
+        for name, call in calls:
+            payload = result if name == "record_attempt_result" else gate
+            if name == "record_aggregation":
+                payload = self.report.record
+            with self.subTest(name=name, state="open"):
+                before = self.files()
+                with self.assertRaisesRegex(
+                    ContractError, "^could not serialize record$"
+                ):
+                    call(dict(payload))
+                self.assertEqual(self.files(), before)
+        write_json(self.run_dir / "outcome.json", {})
+        for name, call in calls:
+            payload = result if name == "record_attempt_result" else gate
+            if name == "record_aggregation":
+                payload = self.report.record
+            with self.subTest(name=name, state="closed"):
+                before = self.files()
+                with self.assertRaisesRegex(
+                    ContractError, "^Run is closed by an Outcome$"
+                ):
+                    call(dict(payload))
+                self.assertEqual(self.files(), before)
+
+
+class ResultSerializationLockTests(MultiTaskCase):
+    def test_result_report_serialization_can_read_status(self) -> None:
+        self.start([task("A")])
+        claim = self.claim("A")
+        payload = {
+            "report": {"status": "failed", "worker_invoked": True, "reason": "fixture"},
+            "claim_ref": claim.ref,
+            "claim_digest": claim.digest,
+        }
+        path = self.scratch / "result.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        package_root = str(Path(str(multi_task.__file__)).resolve().parent.parent)
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                SCRIPT,
+                str(self.root),
+                self.run_ref,
+                "result",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={
+                **os.environ,
+                "PYTHONPATH": package_root,
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            self.stored("tasks/A/results/1.json").record["status"], "failed"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

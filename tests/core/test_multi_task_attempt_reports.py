@@ -103,15 +103,30 @@ class StatusAndReportTests(RetryReportCase):
         self.assertEqual(sorted(self.run_dir.rglob("*")), before)
 
     def test_the_tip_with_its_earlier_attempts_is_accepted_and_current(self) -> None:
-        self.report(self.tip_entry())
-        self.assertTrue(self.status()["awaiting_gate"])
+        entry = self.tip_entry()
+        stored = self.report(entry)
+        status = self.status()
+        self.assertFalse(status["awaiting_aggregation"])
+        self.assertTrue(status["awaiting_gate"])
+        self.assertEqual(
+            self.stored(f"aggregations/{stored.ref.rsplit('/', 1)[-1]}").record[
+                "tasks"
+            ],
+            [entry],
+        )
 
     def test_a_report_may_lag_to_an_earlier_attempt(self) -> None:
         self.report(self.entry(1))
-        self.assertTrue(self.status()["awaiting_aggregation"])
+        status = self.status()
+        self.assertTrue(status["awaiting_aggregation"])
+        self.assertTrue(status["awaiting_gate"])
 
     def test_a_report_may_lag_to_an_open_attempt(self) -> None:
-        self.report(self.open_entry())
+        stored = self.report(self.open_entry())
+        status = self.status()
+        self.assertTrue(status["awaiting_aggregation"])
+        self.assertTrue(status["awaiting_gate"])
+        self.assertEqual(stored.record["tasks"][0]["status"], "missing")
 
     def test_the_tip_without_its_earlier_attempts_is_not_exact(self) -> None:
         self.refuses(INEXACT, self.report, self.entry(2))
