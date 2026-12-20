@@ -12,3 +12,4 @@ graphify-out/
 .worktrees/
 .pi/
 /.superpowers/sdd/
+/target/
