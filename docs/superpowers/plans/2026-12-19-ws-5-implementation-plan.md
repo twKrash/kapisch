@@ -126,10 +126,34 @@
 
 **Review** (standalone `kapisch-reviewer`, 2026-12-20, over slice 6 fixes plus part 1): WS5-S6-007 stayed open (an unownable declaration fell through to the caller's object; now it is replaced by an empty declaration and refused at the capability check, with a duplicate-serialized-key test on claim and retry), WS5-S7-001 (a rejected dependency reuse now gives `replace_task`; `reuse_rejected`) and WS5-S7-002 (the scenario checks a fresh process after every publication, splits the final report and gate, asserts B stays blocked until the gate and that no authority file changed) were fixed. Accepted: S7-003 (status takes the Run lock, which needs writable lock storage that Run creation already establishes; documented in the contract, no new error translation), S7-004 (test-strength nits; the retry's effect is asserted by the retry suite and the scenario).
 
-**TODO**
+**Conformance matrix** (design section 9; modules are `tests/core/test_multi_task_<name>.py`; `retry`, `recovery`, `matrix` and `scenario` mean `retry`, `recovery`, `retry_matrix` and `retry_scenario`). Coverage came from an `oracle` read of the suites on 2026-12-20, plus the slice 7 tests:
 
-- **One conformance matrix gap list**, closed in small groups: E16 with an unresolved *retry* claim on a removed task, both revision and retry orderings as a coordinated race, the complete linked-worktree write-task scenario (E2), E13 per-boundary restart for the other focused cases, crash injection and Git interleavings (the Run lock serializes Run writers, not independent Git operations).
-- Tracker update (`product-realignment-tracker.md`) when WS-5 ends: `IMPLEMENTED / AWAITING REVIEW`, never DONE before a verified merge.
+| Case | Covered by | Not covered |
+| --- | --- | --- |
+| E1 | scenario (fail, retry, succeed, dependent released, authority bytes unchanged); retry | |
+| E2 | matrix (failed write in a linked checkout: dirty refused, clean retried, primary state unchanged); retry | |
+| E3 | retry (three claims); attempt_reports (the tip closes the Run) | |
+| E4 | retry (open claim); recovery (`open_claim`) | |
+| E5 | retry (moved checkpoint, dirty, occupancy); recovery (`inputs_changed`); records (frozen entry) | divergent or missing Git object, removed or foreign checkout |
+| E6 | carry_forward; retry (changed authority and digest); recovery (`authority`) | |
+| E7 | retry (budget, removal and reintroduction); recovery (`exhausted`); matrix | |
+| E8 | execution and retry (local-only declaration, owned copy); attempts | invalid predecessor at a closed restart |
+| E9 | result_attempts | |
+| E10 | execution (superseded, withdrawn gate); recovery | already-claimed dependent kept while a new one is denied, per transition |
+| E11 | store; result_attempts; scenario (fresh process after every publication) | crash injection between records |
+| E12 | retry (barrier-synchronized contenders); matrix (revision against retry) | |
+| E13 | scenario; status_lock | the other focused cases check status only |
+| E14 | task_contract dispatch tests | the public one-node retry through dispatch |
+| E15 | attempts; store; validation; carry_forward | |
+| E16 | retry; records; matrix (both orders, concurrent, unresolved claim on a removed task) | |
+| E17 | carry_forward | |
+| E18 | retry; recovery (readiness blockers) | direct, transitive and unrelated issue independence for a retried task |
+| E19 | attempt_reports; aggregation; store | |
+| E20 | retry (interrupted, cancellation wins); carry_forward; recovery (`cancelled`) | deterministic adapter stop classification, cancelled then a new task ID |
+| E21 | carry_forward (historical replay) | |
+| E22 | execution; retry; matrix | |
+
+**Not done, left for an owner decision:** crash injection between records and Git interleavings (the Run lock serializes Run writers, not independent Git operations), plus the "Not covered" cells above. Each is a bounded focused test group, none a design change. Tracker (`product-realignment-tracker.md`) is updated only when WS-5 ends: `IMPLEMENTED / AWAITING REVIEW`, never DONE before a verified merge.
 
 ## Python 3.14
 
