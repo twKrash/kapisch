@@ -248,6 +248,22 @@ def _check_chain(
         previous = (attempt, bound)
 
 
+def inputs_compatible(
+    revisions: list[Stored], attempts: tuple[Attempt, ...], head: Stored
+) -> bool:
+    """Whether the head keeps every governing path the attempts bound at its digest.
+
+    The cumulative rule of ``_check_chain``, applied before a claim is published.
+    """
+    inputs: dict[str, str] = {}
+    for work in [*(claimed_workorder(revisions, a.claim) for a in attempts), head]:
+        merged = merge_governing_inputs(inputs, work.record["governing_inputs"])
+        if merged is None:
+            return False
+        inputs = merged
+    return True
+
+
 def validate_attempts(
     run: RunPaths, tasks: dict[str, TaskRecords], revisions: list[Stored]
 ) -> None:

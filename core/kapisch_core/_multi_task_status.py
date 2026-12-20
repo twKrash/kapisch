@@ -121,8 +121,13 @@ def _issue_reasons(
     return reasons
 
 
-def readiness_reasons(snap: Snapshot, task_id: Any) -> list[str]:
-    """Why ``task_id`` cannot be claimed now, in the order of spec §4.3; empty if ready."""
+def readiness_reasons(
+    snap: Snapshot, task_id: Any, *, retry: bool = False
+) -> list[str]:
+    """Why ``task_id`` cannot be claimed now, in the order of spec §4.3; empty if ready.
+
+    A retry omits only ``ALREADY_CLAIMED``: the task has its earlier attempts.
+    """
     reasons = [CLOSED] if snap.closed else []
     head, tasks = snap.head, head_tasks(snap)
     task = tasks.get(task_id) if type(task_id) is str else None
@@ -132,7 +137,7 @@ def readiness_reasons(snap: Snapshot, task_id: Any) -> list[str]:
         reasons.append(NOT_IN_SCOPE)
     if (superseded := _decision_reason(snap, head)) is not None:
         reasons.append(superseded)
-    if snap.history.tasks.get(task_id, TaskRecords()).tip is not None:
+    if not retry and snap.history.tasks.get(task_id, TaskRecords()).tip is not None:
         reasons.append(ALREADY_CLAIMED)
     reasons.extend(_dependency_reasons(snap, task["depends_on"], head))
     return reasons + _issue_reasons(snap, tasks, task_id)

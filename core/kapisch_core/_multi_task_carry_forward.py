@@ -20,6 +20,7 @@ CARRY_FORWARD_UNBOUND = "carry-forward assessment does not bind the report"
 CARRY_FORWARD_PURPOSE = "carry-forward purpose does not match the result status"
 ELIGIBLE_ASSESSMENT = "carry-forward assessment cannot support gate eligibility"
 REUSE_UNASSESSED = "result needs a current reuse assessment"
+CHECKPOINT_UNASSESSED = "retry needs a current checkpoint assessment"
 
 _REUSE = "reuse_result"
 _RETRY = "retry_checkpoint"
@@ -182,6 +183,20 @@ def check_entry(entry: dict[str, Any], report: Stored, history: History) -> None
         _check_assessment(entry, report, history, target)
     if eligible and not reuse_current(entry, history, target):
         raise ContractError(REUSE_UNASSESSED)
+
+
+def checkpoint_current(
+    history: History, gate: Stored | None, tip: Attempt, target: Stored
+) -> bool:
+    """Whether a retry of ``tip`` at ``target`` needs no assessment or has one.
+
+    The entry may stay ineligible: a checkpoint assessment never accepts the failure.
+    """
+    result = tip.result
+    if result is None or not authority_changed(history, tip.claim, target):
+        return result is not None
+    entry = _find_entry(gate.record, tip.claim.record["task_id"]) if gate else {}
+    return carries(entry, _RETRY, result, target)
 
 
 def _sources(

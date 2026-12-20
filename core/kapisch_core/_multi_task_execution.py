@@ -1,12 +1,21 @@
-"""Attempts: ``claim_task`` starts one, ``record_attempt_result`` ends it."""
+"""Attempts: ``claim_task`` and ``retry_task`` start one, ``record_attempt_result`` ends it."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import _multi_task_status
-from ._multi_task_attempts import claimed_task, new_attempt_id, valid_report
+from . import _multi_task_attempts, _multi_task_carry_forward, _multi_task_status
+from ._multi_task_attempts import (
+    MAX_ATTEMPTS,
+    RETRYABLE_STATUSES,
+    claimed_task,
+    inputs_compatible,
+    new_attempt_id,
+    valid_report,
+)
+from ._multi_task_carry_forward import checkpoint_current
 from ._multi_task_outputs import (
     collect_evidence,
     has_staged_changes,
@@ -16,12 +25,13 @@ from ._multi_task_outputs import (
 )
 from ._multi_task_records import open_run
 from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, task_entries
-from ._multi_task_snapshot import load_snapshot
+from ._multi_task_snapshot import Snapshot, head_tasks, load_snapshot
 from ._multi_task_store import (
     Attempt,
     Stored,
     TaskRecords,
     open_for_write,
+    owned_json,
     publish,
     require_object,
 )
@@ -36,6 +46,8 @@ WORKSPACE_MISMATCH = "workspace_id does not match the claim"
 INVALID_ATTEMPT_REPORT = "invalid attempt report"
 UNKNOWN_ATTEMPT = "claim binding does not name an attempt of the task"
 RESULT_CONFLICT = "report conflicts with the recorded result"
+EXPECTED_WORKORDER = "expected WorkOrder does not match the head"
+EXPECTED_RESULT = "expected result does not match the latest attempt"
 
 _REPORT_FIELDS = frozenset({"status", "worker_invoked", "reason"})
 
@@ -55,6 +67,175 @@ def _check_occupancy(
             raise ContractError(WORKSPACE_OCCUPIED)
 
 
+@dataclass(frozen=True)
+class _Expected:
+    """What a retry request believes about the head and the attempt it follows."""
+
+    workorder_ref: Any
+    workorder_digest: Any
+    result_ref: Any
+    result_digest: Any
+
+
+def _names(stored: Stored | None, ref: Any, digest: Any) -> bool:
+    # Exact built-in strings: a subclass could override equality and match anything.
+    return (
+        stored is not None
+        and type(ref) is str
+        and type(digest) is str
+        and (stored.ref, stored.digest) == (ref, digest)
+    )
+
+
+def _prior_attempt(snap: Snapshot, task_id: str, expected: _Expected) -> Attempt:
+    """The task's newest attempt if the request names it exactly and it may be retried."""
+    if not _names(snap.head, expected.workorder_ref, expected.workorder_digest):
+        raise ContractError(EXPECTED_WORKORDER)
+    if type(task_id) is not str or task_id not in head_tasks(snap):
+        raise ContractError(_multi_task_status.NOT_IN_HEAD)
+    records = snap.history.tasks.get(task_id, TaskRecords())
+    tip = records.tip
+    if tip is None:
+        raise ContractError(NO_CLAIM)
+    if tip.result is None:
+        raise ContractError(f"{_multi_task_status.CLAIM_WITHOUT_RESULT}: {task_id}")
+    if not _names(tip.result, expected.result_ref, expected.result_digest):
+        raise ContractError(EXPECTED_RESULT)
+    if tip.result.record["status"] not in RETRYABLE_STATUSES:
+        raise ContractError(f"{_multi_task_attempts.NOT_RETRYABLE}: {task_id}")
+    if len(records.attempts) >= MAX_ATTEMPTS:
+        raise ContractError(f"{_multi_task_attempts.ATTEMPT_LIMIT}: {task_id}")
+    return tip
+
+
+def _check_retry_authority(snap: Snapshot, task_id: str, tip: Attempt) -> None:
+    head = snap.head
+    assert head is not None  # _prior_attempt matched the head
+    attempts = snap.history.tasks[task_id].attempts
+    if not inputs_compatible(snap.history.revisions, attempts, head):
+        raise ContractError(f"{_multi_task_attempts.INPUTS_CHANGED}: {task_id}")
+    if not checkpoint_current(snap.history, snap.latest_gate, tip, head):
+        raise ContractError(_multi_task_carry_forward.CHECKPOINT_UNASSESSED)
+
+
+def _preflight(
+    run: Any,
+    snap: Snapshot,
+    task: dict[str, Any],
+    workspace_id: str,
+    capabilities: dict[str, dict[str, str]],
+    prior: Attempt | None,
+) -> str:
+    """The live checks of a claim; returns the checkout's commit, its Git baseline."""
+    head = snap.head
+    assert head is not None  # readiness refuses a task without a head WorkOrder
+    base_commit = _git(run.source, "rev-parse", "--verify", "HEAD^{commit}")
+    if prior is not None and base_commit != prior.claim.record["base_commit"]:
+        raise ContractError(
+            f"{_multi_task_attempts.BASELINE_CHANGED}: {task['task_id']}"
+        )
+    _validate_governing_inputs(run.source, head.record["governing_inputs"])
+    _validate_capabilities(
+        {
+            "required_capabilities": [
+                *task["required_capabilities"],
+                _LOCAL_EXECUTION_ONLY,
+            ]
+        },
+        capabilities,
+    )
+    # An exact built-in string: occupancy compares the value that is persisted.
+    exact_id = workspace_id if type(workspace_id) is str else None
+    _required_id({"id": exact_id}, "id", "workspace identity")
+    _check_occupancy(
+        snap.history.tasks, workspace_id, task["repository_access"]["mode"]
+    )
+    # A clean checkout makes the commit stand for the Git baseline (tracked and
+    # non-ignored files), for read and write tasks; other inputs are not covered.
+    if workspace_changes(run.source, base_commit) or has_staged_changes(run.source):
+        raise ContractError(DIRTY_WORKSPACE)
+    return base_commit
+
+
+def _admit(snap: Snapshot, task_id: str, expected: _Expected | None) -> Attempt | None:
+    """Persisted admission: the attempt a retry follows, None for a first claim."""
+    prior = None if expected is None else _prior_attempt(snap, task_id, expected)
+    retry = prior is not None
+    if reasons := _multi_task_status.readiness_reasons(snap, task_id, retry=retry):
+        raise ContractError(reasons[0])
+    if prior is not None:
+        _check_retry_authority(snap, task_id, prior)
+    return prior
+
+
+def _claim_record(
+    run: Any,
+    snap: Snapshot,
+    task: dict[str, Any],
+    claim_facts: dict[str, Any],
+    prior: Attempt | None,
+) -> dict[str, Any]:
+    head, gate = snap.head, snap.latest_gate
+    assert head is not None  # readiness refuses a task without a head WorkOrder
+    attempt_id = new_attempt_id()
+    task_id = task["task_id"]
+    claim: dict[str, Any] = {
+        "run_id": run.run_id,
+        "task_id": task_id,
+        "attempt_id": attempt_id,
+        "output_ref": f"{run.directory}/tasks/{task_id}/outputs/{attempt_id}/",
+        "mode": task["repository_access"]["mode"],
+        "workorder_ref": head.ref,
+        "workorder_digest": head.digest,
+        "gate_ref": None if gate is None else gate.ref,
+        "gate_digest": None if gate is None else gate.digest,
+        **claim_facts,
+    }
+    if prior is not None and prior.result is not None:
+        claim["retry_of"] = {"ref": prior.result.ref, "digest": prior.result.digest}
+    return claim
+
+
+def _publish_claim(
+    state_root: str | Path,
+    run_ref: str,
+    task_id: str,
+    source_root: str | Path,
+    workspace_id: str,
+    capabilities: dict[str, dict[str, str]],
+    expected: _Expected | None,
+) -> Stored:
+    """One claim path: a first claim, or a retry when ``expected`` names its predecessor."""
+    # A retry reports a bad task identity at its place in the refusal order, under the lock.
+    if expected is None and type(task_id) is not str:
+        raise ContractError(_multi_task_status.NOT_IN_HEAD)
+    run = open_run(state_root, run_ref, source_root)
+    # Own the declaration as plain JSON: what is validated is what is published, so a
+    # caller's mutation or an overridden ``__eq__`` cannot pass here and fail on restart.
+    # A value that cannot be owned fails validation below with its own diagnostic.
+    try:
+        capabilities = owned_json(capabilities)
+    except ContractError:
+        pass
+    with open_for_write(run):
+        snap = load_snapshot(run)
+        prior = _admit(snap, task_id, expected)
+        assert (
+            snap.head is not None
+        )  # readiness refuses a task without a head WorkOrder
+        task = task_entries(snap.head.record)[task_id]
+        base_commit = _preflight(run, snap, task, workspace_id, capabilities, prior)
+        slot = len(snap.history.tasks.get(task_id, TaskRecords()).attempts) + 1
+        facts = {
+            "attempt_seq": slot,
+            "workspace_id": workspace_id,
+            "base_commit": base_commit,
+            "capabilities": capabilities,
+        }
+        claim = _claim_record(run, snap, task, facts, prior)
+        return publish(run, f"tasks/{task_id}/claims/{slot}.json", claim)
+
+
 def claim_task(
     state_root: str | Path,
     run_ref: str,
@@ -65,58 +246,39 @@ def claim_task(
     capabilities: dict[str, dict[str, str]],
 ) -> Stored:
     """Start the task's first attempt; the published claim is the commit point."""
-    if type(task_id) is not str:
-        raise ContractError(_multi_task_status.NOT_IN_HEAD)
-    run = open_run(state_root, run_ref, source_root)
-    # Own the validated declaration: the caller's mapping may change before publish.
-    # Two levels only, so a malformed value cannot raise from the copy itself.
-    if isinstance(capabilities, dict):
-        capabilities = {
-            name: dict(entry) if isinstance(entry, dict) else entry
-            for name, entry in capabilities.items()
-        }
-    with open_for_write(run):
-        snap = load_snapshot(run)
-        if reasons := _multi_task_status.readiness_reasons(snap, task_id):
-            raise ContractError(reasons[0])
-        head, gate = snap.head, snap.latest_gate
-        assert head is not None  # readiness refuses a task without a head WorkOrder
-        task = task_entries(head.record)[task_id]
-        _validate_governing_inputs(run.source, head.record["governing_inputs"])
-        _validate_capabilities(
-            {
-                "required_capabilities": [
-                    *task["required_capabilities"],
-                    _LOCAL_EXECUTION_ONLY,
-                ]
-            },
-            capabilities,
-        )
-        _required_id({"id": workspace_id}, "id", "workspace identity")
-        mode = task["repository_access"]["mode"]
-        _check_occupancy(snap.history.tasks, workspace_id, mode)
-        base_commit = _git(run.source, "rev-parse", "HEAD")
-        # A clean checkout makes the commit stand for the Git baseline (tracked and
-        # non-ignored files), for read and write tasks; other inputs are not covered.
-        if workspace_changes(run.source, base_commit) or has_staged_changes(run.source):
-            raise ContractError(DIRTY_WORKSPACE)
-        attempt_id = new_attempt_id()
-        claim = {
-            "run_id": run.run_id,
-            "task_id": task_id,
-            "attempt_seq": 1,
-            "attempt_id": attempt_id,
-            "output_ref": f"{run.directory}/tasks/{task_id}/outputs/{attempt_id}/",
-            "mode": mode,
-            "workorder_ref": head.ref,
-            "workorder_digest": head.digest,
-            "gate_ref": None if gate is None else gate.ref,
-            "gate_digest": None if gate is None else gate.digest,
-            "workspace_id": workspace_id,
-            "base_commit": base_commit,
-            "capabilities": capabilities,
-        }
-        return publish(run, f"tasks/{task_id}/claims/1.json", claim)
+    return _publish_claim(
+        state_root, run_ref, task_id, source_root, workspace_id, capabilities, None
+    )
+
+
+def retry_task(
+    state_root: str | Path,
+    run_ref: str,
+    task_id: str,
+    *,
+    source_root: str | Path,
+    workspace_id: str,
+    capabilities: dict[str, dict[str, str]],
+    expected_result_ref: str,
+    expected_result_digest: str,
+    expected_workorder_ref: str,
+    expected_workorder_digest: str,
+) -> Stored:
+    """Start the next attempt after a failed or interrupted one, or publish nothing.
+
+    The request names the result it follows and the head WorkOrder; anything else is
+    refused. Publication is not idempotent: after a lost response, read the Run to find
+    the claim instead of asking again, and never relaunch the worker for it.
+    """
+    expected = _Expected(
+        expected_workorder_ref,
+        expected_workorder_digest,
+        expected_result_ref,
+        expected_result_digest,
+    )
+    return _publish_claim(
+        state_root, run_ref, task_id, source_root, workspace_id, capabilities, expected
+    )
 
 
 def _checked_report(report: Any) -> dict[str, Any]:

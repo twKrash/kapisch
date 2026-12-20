@@ -1,6 +1,6 @@
 # WS-5 implementation plan
 
-**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 in progress (owner go-ahead 2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
+**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done (owner go-ahead 2026-12-20; commit hash recorded with slice 7). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
 **Governing design:** [WS-5 design](../specs/2026-12-18-ws-5-local-retry-design.md) (decisions a to l, sections 3, 8, 9). This plan records order, scope and the engineering choices made while implementing; it does not change the design.
 
 ## Slices
@@ -12,7 +12,7 @@
 | 3 | Attempt-addressed result recording | done (`324a58b`) |
 | 4 | Attempt-aware report, gate, Outcome, closure | done (`573f368`, `52ebd53`) |
 | 5 | Carry-forward and compatibility, historical replay | done (`b01403c`) |
-| 6 | Retry transition (first producer of claims 2 and 3) | in progress |
+| 6 | Retry transition (first producer of claims 2 and 3) | done |
 | 7 | Recovery view, conformance matrix, locked status snapshot | planned |
 
 ## Slice 2: attempt history and replay validation (done, `f94b679`)
@@ -79,7 +79,7 @@
 
 **Verification.** `tests/core/test_multi_task_carry_forward.py` (entry rules one mutation at a time, gate publication and load, dependent admission and completion against no, stale, incompatible and compatible assessments, historical replay with a later gate and revision, the retry inputs rule, cold restart), the layer and contract tests, then the full core suite and `code-gates`.
 
-## Slice 6: retry transition
+## Slice 6: retry transition (done)
 
 **Goal.** `retry_task` publishes the second or third claim of a task in the same Run, under the existing Run lock, or publishes nothing. Every claim it publishes must be accepted by the persisted chain and gate validators after a cold restart. Design sections 3 to 6, E1 to E12 and E16 to E22. The recovery view and the scenario-style retry test stay in slice 7. Planned with an `oracle` pass on 2026-12-20; no owner question is open.
 
@@ -102,12 +102,16 @@
 **Order** (each step leaves the full core suite green; tests first):
 
 1. Lift the interim boundary with no producer: replace the interim guard tests with valid-chain and malformed-chain tests through claim, revision and `validate_run`; delete the guard and the `allow_retries` plumbing.
-2. Extract the shared first-claim path and the `retry=False` readiness mode with no behavior change.
-3. Make the checkpoint predicate and the cumulative candidate-input check shared and testable on their own; allow the freshness helper to take a resolved commit.
+2. Extract the shared first-claim path and the `retry=False` readiness mode. First-claim behavior is unchanged for an ordinary checkout; the base-commit read now precedes the governing-input check, so on a checkout that is broken in several ways at once (for example an unborn HEAD plus a missing governing file) the diagnostic can differ.
+3. Make the checkpoint predicate and the cumulative candidate-input check shared and testable on their own (`checkpoint_current`, `inputs_compatible`). The freshness helper was not changed: `_validate_current_input` still reads `HEAD:<ref>`, which is the resolved commit on a clean checkout.
 4. Publish `retry_task` with its contract rows and exact-map test.
 5. Ordering, contention and restart through the producer: E16 both orders, removal and reintroduction, linked worktree, competing requests, lost response, historical gate.
 
 **Verification.** `tests/core/test_multi_task_retry.py`: one refusal at a time on an otherwise admissible history, asserting the exact diagnostic and unchanged Run bytes; both retry slots, exhaustion, stale expectations, lost responses, competing requests, checkpoint, clean primary and linked checkouts, local-only declarations, occupancy, changed authority with simultaneous dependency and retry assessments, historical gate replay. Reuse the attempt, result, report and carry-forward suites. Then the contract, diagnostic and import-layer tests, the full core suite and `scripts/run-code-gates.sh`. Mutation risks to cover: independent ref and digest comparisons, `>=` versus `>` on the budget, readiness filtered too broadly, `failed` versus `interrupted`, baseline equality versus ancestry, index-only dirt, byte-level no-write assertions.
+
+**Result.** `retry_task` is exported and covered by `tests/core/test_multi_task_retry.py` (29 tests), including the combined dependency-reuse plus checkpoint case, a barrier-synchronized contention test, E16 budget retention, and adversarial `str` subclasses for the capability declaration and the workspace id. The producer-map key is spelled `tasks/<task_id>/claims/<n>.json (n > 1)`; `test_package.py` asserts the exact map and that every producer is exported. Review (standalone `kapisch-reviewer`, 2026-12-20): WS5-S6-007 and 008 (P1, caller-defined equality on the capability declaration and the workspace id), 009 to 011 (P2, refusal order for a bad task identity, the combined case, contention test) and 012 (P3, stale prose) were fixed; the first-claim ordering note and the module size were accepted. `_multi_task_execution.py` is 369 lines, just over the 350 trigger, and was not split: the claim logic is cohesive and no function is near 60 lines, so the `_multi_task_claims.py` split above was not done.
+
+**Left for slice 7.** E16 with an unresolved *retry* claim on a removed task, both revision and retry orderings as a coordinated race, the complete linked-worktree write-task scenario (E2), crash injection and Git interleavings (the Run lock serializes Run writers, not independent Git operations).
 
 ## Slice 7: recovery view, conformance matrix, locked status snapshot (planned)
 

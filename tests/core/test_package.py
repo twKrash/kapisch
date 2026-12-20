@@ -270,17 +270,24 @@ class PackageTests(unittest.TestCase):
                 for label, module in sorted(modules.items())
             },
         )
-        implemented = {
-            "create_multi_task_run",
-            "publish_multi_task_decision",
-            "publish_multi_task_applicability",
-            "publish_workorder_revision",
-            "claim_task",
-            "record_attempt_result",
-        }
+        self.assertEqual(
+            contract["records"],
+            {
+                "run.json": "create_multi_task_run",
+                "decisions/<decision_id>.json": "publish_multi_task_decision",
+                "applicability/<n>.json": "publish_multi_task_applicability",
+                "workorders/<n>.json": "publish_workorder_revision",
+                "tasks/<task_id>/claims/1.json": "claim_task",
+                "tasks/<task_id>/claims/<n>.json (n > 1)": "retry_task",
+                "tasks/<task_id>/results/<n>.json": "record_attempt_result",
+                "aggregations/<n>.json": "record_aggregation",
+                "gates/<n>.json": "record_gate",
+                "outcome.json": "publish_multi_task_outcome",
+            },
+        )
         for producer in contract["records"].values():
-            if producer in implemented:
-                self.assertTrue(callable(getattr(multi_task, producer)))
+            self.assertIn(producer, multi_task.__all__)
+            self.assertTrue(callable(getattr(multi_task, producer)))
 
 
 if __name__ == "__main__":

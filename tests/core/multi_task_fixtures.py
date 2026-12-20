@@ -331,15 +331,27 @@ class MultiTaskCase(RepoTestCase):
                 "evidence_refs": [],
                 "findings": "fixture",
             }
-            for kind, label in (("claims", "claim"), ("results", "result")):
-                relative = f"tasks/{task_id}/{kind}/1.json"
-                if (self.run_dir / relative).exists():
-                    stored = self.stored(relative)
-                    entry[f"{label}_ref"] = stored.ref
-                    entry[f"{label}_digest"] = stored.digest
-                    entry["status"] = (
-                        "missing" if label == "claim" else stored.record["status"]
+            slots = sorted(
+                int(path.stem)
+                for path in (self.run_dir / f"tasks/{task_id}/claims").glob("*.json")
+            )
+            for slot in slots:
+                attempt: dict[str, Any] = {}
+                for kind, label in (("claims", "claim"), ("results", "result")):
+                    relative = f"tasks/{task_id}/{kind}/{slot}.json"
+                    if (self.run_dir / relative).exists():
+                        stored = self.stored(relative)
+                        attempt[f"{label}_ref"] = stored.ref
+                        attempt[f"{label}_digest"] = stored.digest
+                        attempt["status"] = (
+                            "missing" if label == "claim" else stored.record["status"]
+                        )
+                if slot < slots[-1]:
+                    entry.setdefault("earlier_attempts", []).append(
+                        {**attempt, "evidence_refs": []}
                     )
+                else:
+                    entry.update(attempt)
             entries.append(entry)
         return entries
 

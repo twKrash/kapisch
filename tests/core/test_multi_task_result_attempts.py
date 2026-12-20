@@ -1,7 +1,7 @@
 """Attempt-addressed result recording over hand-built chains.
 
-No producer publishes a second claim yet (slice 6), so the chains are written by
-hand. Attempt 1 is failed and attempt 2 (or 3) is the open tip unless a test says so.
+The chains are written by hand so a test controls every field (retry_task has its
+own suite). Attempt 1 is failed and attempt 2 (or 3) is the open tip unless a test says so.
 """
 
 from __future__ import annotations

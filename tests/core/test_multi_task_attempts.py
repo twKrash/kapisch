@@ -1,6 +1,7 @@
 """Attempt chains: slot pairing, chain invariants and multi-attempt histories.
 
-No producer publishes a second claim yet, so chains are written by hand. Each
+Chains are written by hand so a test can break exactly one fact (retry_task has
+its own suite). Each
 invalid chain mutates exactly one fact of an otherwise valid one and recomputes the
 digests downstream of it, so the named diagnostic is the only thing that can fire.
 """

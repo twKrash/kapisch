@@ -1,7 +1,7 @@
 """Report, gate, status and Outcome over a task with several persisted attempts.
 
-No producer publishes a second claim yet, so the chain is written by hand
-(``ChainCase.attempt``); the consumers under test are the public API.
+The chain is written by hand (``ChainCase.attempt``) so each case controls exactly
+what the consumers under test see; they are the public API.
 """
 
 from __future__ import annotations
