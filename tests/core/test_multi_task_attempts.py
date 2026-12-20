@@ -99,6 +99,8 @@ class ChainCase(MultiTaskCase):
             "evidence": [],
             "scope_violations": [],
         }
+        if record["mode"] == "write":
+            closing["outputs"] = []
         closing.update(result or {})
         write_json(self.run_dir / f"tasks/{task_id}/results/{slot}.json", closing)
 

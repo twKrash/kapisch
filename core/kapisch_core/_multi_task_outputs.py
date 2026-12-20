@@ -8,6 +8,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+from ._multi_task_schema import OUTSIDE_TARGETS as _OUTSIDE_TARGETS
+from ._multi_task_schema import within_write_targets
 from ._task_artifacts import _REF, ContractError
 from ._task_governing_inputs import _git_environment
 
@@ -17,7 +19,6 @@ GIT_DIFF_FAILED = "Git failed while reading tracked changes"
 GIT_UNTRACKED_FAILED = "Git failed while listing untracked files"
 INVALID_OUTPUT_PATH = "workspace path is not valid UTF-8"
 UNREADABLE_FILE = "cannot read a regular file for hashing"
-OUTSIDE_TARGETS = "output is outside the write targets"
 OUTPUT_SYMLINK = "output is a symlink"
 OUTPUT_SPECIAL = "output is a special file"
 EVIDENCE_SYMLINK = "evidence is a symlink"
@@ -138,14 +139,6 @@ def _inspect(path: str) -> tuple[str, str | None]:
         raise ContractError(UNREADABLE_FILE) from exc
 
 
-def _within(path: str, targets: list[str]) -> bool:
-    """A target ending in ``/`` admits everything beneath it; others match exactly."""
-    return any(
-        path == target or (target.endswith("/") and path.startswith(target))
-        for target in targets
-    )
-
-
 def workspace_outputs(
     source: Path, base_commit: str, targets: list[str]
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -165,8 +158,8 @@ def workspace_outputs(
             violations.append({"path": path, "reason": OUTPUT_SYMLINK})
         elif state == "special":
             violations.append({"path": path, "reason": OUTPUT_SPECIAL})
-        if not _within(path, targets):
-            violations.append({"path": path, "reason": OUTSIDE_TARGETS})
+        if not within_write_targets(path, targets):
+            violations.append({"path": path, "reason": _OUTSIDE_TARGETS})
     return outputs, violations
 
 

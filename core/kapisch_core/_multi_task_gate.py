@@ -11,11 +11,13 @@ from typing import Any
 
 from ._multi_task_carry_forward import check_entry
 from ._multi_task_records import open_run
+from ._multi_task_schema import valid_gate_issue
 from ._multi_task_snapshot import (
     Snapshot,
     ever_task_ids,
     load_snapshot,
     require_report_attempts,
+    valid_completion_shape,
     valid_gate_task_shape,
 )
 from ._multi_task_status import DECISION_SET_STALE, current_decision_set
@@ -78,27 +80,9 @@ def _check_eligible(
         raise ContractError(HAS_VIOLATIONS)
 
 
-def _known_ids(value: Any, known: set[str]) -> bool:
-    return (
-        isinstance(value, list)
-        and bool(value)
-        and all(isinstance(item, str) and item in known for item in value)
-    )
-
-
 def _check_issue(issue: Any, known: set[str]) -> None:
     """An issue is run-wide or names a non-empty set of known tasks (V2R-016)."""
-    if not isinstance(issue, dict):
-        raise ContractError(INVALID_ISSUE)
-    _required_text(issue, "description", "gate issue description")
-    scope = set(issue) - {"description"}
-    if scope == {"run_wide"}:
-        valid = issue["run_wide"] is True
-    else:
-        valid = scope == {"affected_task_ids"} and _known_ids(
-            issue["affected_task_ids"], known
-        )
-    if not valid:
+    if not valid_gate_issue(issue, known):
         raise ContractError(INVALID_ISSUE)
 
 
@@ -110,6 +94,8 @@ def _check_completion(snap: Snapshot, completion: Any) -> None:
     ):
         raise ContractError(INVALID_COMPLETION)
     _required_text(completion, "reason", "gate completion reason")
+    if not valid_completion_shape(completion):
+        raise ContractError(INVALID_COMPLETION)
     if completion["decision_set"] != current_decision_set(snap):
         raise ContractError(DECISION_SET_STALE)
 

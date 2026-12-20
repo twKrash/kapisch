@@ -486,11 +486,19 @@ class HistoricalReportReplayCase(ChainCase):
     def workorder_tasks(self) -> list[dict[str, Any]]:
         return [task("A"), task("B", depends_on=["A"])]
 
+    def set_evidence(self, slot: int, name: str, digest: str) -> None:
+        claim = self.stored(f"tasks/A/claims/{slot}.json")
+        path = self.run_dir / f"tasks/A/results/{slot}.json"
+        record = json.loads(path.read_text())
+        record["evidence"] = [
+            {"ref": claim.record["output_ref"] + name, "sha256": digest}
+        ]
+        write_json(path, record)
+
     def setUp(self) -> None:
         super().setUp()
-        self.attempt(
-            "A", 1, "failed", result={"evidence": [{"ref": "x", "sha256": "1" * 64}]}
-        )
+        self.attempt("A", 1, "failed")
+        self.set_evidence(1, "x.txt", "1" * 64)
         decision2, applicability2 = self.approve("d2")
         self.rev2 = self.new_revision(
             2, decision2, applicability2, self.workorder_tasks()
@@ -499,12 +507,8 @@ class HistoricalReportReplayCase(ChainCase):
         self.rev3 = self.new_revision(
             3, decision3, applicability3, self.workorder_tasks()
         )
-        self.attempt(
-            "A",
-            2,
-            "succeeded",
-            result={"evidence": [{"ref": "y", "sha256": "2" * 64}]},
-        )
+        self.attempt("A", 2, "succeeded")
+        self.set_evidence(2, "y.txt", "2" * 64)
         self.result2 = self.stored("tasks/A/results/2.json")
         self.publish_report(1, self.report_entries(1))
         self.gate1 = self.publish_gate(

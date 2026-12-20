@@ -10,6 +10,7 @@ from typing import Any
 
 from ._multi_task_attempt_view import attempt_entry
 from ._multi_task_carry_forward import reuse_current
+from ._multi_task_schema import issue_lineage
 from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks
 from ._multi_task_store import CLOSED, Stored, TaskRecords, slot_number
 from ._task_artifacts import ContractError
@@ -82,29 +83,17 @@ def _decision_reason(snap: Snapshot, head: Stored) -> str | None:
     return None
 
 
-def _lineage(tasks: dict[str, dict[str, Any]], task_id: str) -> set[str]:
-    """``task_id`` and its transitive dependencies in the head DAG."""
-    seen: set[str] = set()
-    pending = [task_id]
-    while pending:
-        current = pending.pop()
-        if current not in seen:
-            seen.add(current)
-            pending.extend(tasks.get(current, {}).get("depends_on", []))
-    return seen
-
-
 def _issue_reasons(
     snap: Snapshot, tasks: dict[str, dict[str, Any]], task_id: str
 ) -> list[str]:
     gate = snap.latest_gate
     reasons: list[str] = []
-    lineage = _lineage(tasks, task_id)
     for issue in [] if gate is None else gate.record["issues"]:
-        if issue.get("run_wide") is True:
+        run_wide, hit = issue_lineage(issue, tasks, task_id)
+        if run_wide:
             reasons.append(RUN_WIDE_ISSUE)
-        elif hit := lineage & set(issue.get("affected_task_ids", [])):
-            reasons.append(f"{ISSUE_AFFECTS}: {', '.join(sorted(hit))}")
+        elif hit:
+            reasons.append(f"{ISSUE_AFFECTS}: {', '.join(hit)}")
     return reasons
 
 

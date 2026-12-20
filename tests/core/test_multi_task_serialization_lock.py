@@ -165,6 +165,78 @@ class SerializationLockTests(MultiTaskCase):
                     call(dict(payload))
                 self.assertEqual(self.files(), before)
 
+    def test_conversion_failures_keep_refusal_order(self) -> None:
+        class RaisingObject:
+            @property
+            def __class__(self) -> type:
+                raise RuntimeError("caller type inspection failed")
+
+            @__class__.setter
+            def __class__(self, value: type) -> None:
+                raise RuntimeError("caller type inspection failed")
+
+        class DomainFailure(dict):
+            def items(self):
+                raise ContractError("specific callback error")
+
+        gate = {
+            "report_ref": self.report.ref,
+            "report_digest": self.report.digest,
+            "tasks": [gate_task("A", "eligible", self.result)],
+            "issues": [],
+        }
+        result = {"status": "failed", "worker_invoked": True, "reason": "fixture"}
+
+        def calls(make: Any) -> tuple[tuple[str, Any], ...]:
+            return (
+                (
+                    "record_aggregation",
+                    lambda: self.api("record_aggregation", make(self.report.record)),
+                ),
+                ("record_gate", lambda: self.api("record_gate", make(gate))),
+                (
+                    "record_attempt_result",
+                    lambda: self.api(
+                        "record_attempt_result",
+                        "A",
+                        make(result),
+                        workspace_id="ws-1",
+                        claim_ref="x",
+                        claim_digest="y",
+                    ),
+                ),
+            )
+
+        cases = (
+            (
+                "type-inspection",
+                lambda payload: RaisingObject(),
+                "could not serialize record",
+            ),
+            (
+                "domain-error",
+                DomainFailure,
+                "specific callback error",
+            ),
+        )
+        for label, make, message in cases:
+            for name, call in calls(make):
+                with self.subTest(case=label, name=name, state="open"):
+                    before = self.files()
+                    with self.assertRaisesRegex(ContractError, f"^{message}$"):
+                        call()
+                    self.assertEqual(self.files(), before)
+        write_json(self.run_dir / "outcome.json", {})
+        for label, make, message in cases:
+            for name, call in calls(make):
+                with self.subTest(case=label, name=name, state="closed"):
+                    before = self.files()
+                    with self.assertRaisesRegex(
+                        ContractError, "^Run is closed by an Outcome$"
+                    ):
+                        call()
+                    self.assertEqual(self.files(), before)
+
 
 class ResultSerializationLockTests(MultiTaskCase):
     def test_result_report_serialization_can_read_status(self) -> None:

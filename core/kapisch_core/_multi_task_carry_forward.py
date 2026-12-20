@@ -11,7 +11,7 @@ from ._multi_task_attempts import (
     claimed_workorder,
 )
 from ._multi_task_records import History
-from ._multi_task_schema import authority_binding, task_entries
+from ._multi_task_schema import authority_binding, issue_lineage, task_entries
 from ._multi_task_store import Attempt, Stored
 from ._task_artifacts import ContractError
 
@@ -235,8 +235,10 @@ def reuse_assessment(
     for dependency in dependencies:
         records = history.tasks.get(dependency)
         tip = records.tip if records else None
-        result = tip.result if tip is not None else None
-        if result is None or result.record["status"] != "succeeded":
+        if tip is None or tip.result is None:
+            continue
+        result = tip.result
+        if result.record["status"] != "succeeded":
             continue
         if not authority_changed(history, tip.claim, target):
             continue
@@ -260,6 +262,27 @@ def _sources(
             yield task_id, _REUSE, tip
 
 
+def _replay_gate_decision(
+    history: History, claim: Stored, target: Stored, gate: Stored | None
+) -> None:
+    """Replay the bound gate's issue and dependency decisions for this claim."""
+    tasks = task_entries(target.record)
+    task_id = claim.record["task_id"]
+    entries = {} if gate is None else {e["task_id"]: e for e in gate.record["tasks"]}
+    if gate is not None:
+        for issue in gate.record["issues"]:
+            run_wide, hit = issue_lineage(issue, tasks, task_id)
+            if run_wide:
+                raise ContractError("latest gate lists a run-wide issue")
+            if hit:
+                raise ContractError(
+                    f"latest gate lists an issue affecting: {', '.join(hit)}"
+                )
+    for dependency in tasks[task_id]["depends_on"]:
+        if not reuse_current(entries.get(dependency, {}), history, target):
+            raise ContractError(REUSE_UNASSESSED)
+
+
 def check_claim_edges(
     history: History,
     claim: Stored,
@@ -267,8 +290,9 @@ def check_claim_edges(
     gate: Stored | None,
     report: Stored | None,
 ) -> None:
-    """Replay changed-authority edges using only the claim's original bindings."""
+    """Replay the claim's original gate decision and changed-authority edges."""
     target = claimed_workorder(history.revisions, claim)
+    _replay_gate_decision(history, claim, target, gate)
     for task_id, purpose, source in _sources(history, claim, previous):
         if not authority_changed(history, source.claim, target):
             continue

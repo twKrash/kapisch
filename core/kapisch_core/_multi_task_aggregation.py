@@ -9,7 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ._multi_task_attempt_view import check_entry_shape, check_report_entry
+from ._multi_task_attempt_view import (
+    REPORT_FIELDS,
+    check_entry_shape,
+    check_report_entry,
+    valid_text_list,
+    valid_trigger_shape,
+)
 from ._multi_task_records import open_run
 from ._multi_task_snapshot import Snapshot, load_snapshot
 from ._multi_task_status import expected_entries
@@ -32,29 +38,13 @@ TRIGGER_MISMATCH = "aggregation trigger does not match persisted bytes"
 INVALID_REPORT_LISTS = "invalid aggregation lists"
 INVALID_REPORT_TASKS = "invalid aggregation tasks"
 COVERAGE = "aggregation does not cover every task ever published"
-_REPORT_FIELDS = frozenset(
-    {
-        "run_id",
-        "sequence",
-        "workorder_ref",
-        "workorder_digest",
-        "trigger",
-        "tasks",
-        "contradictions",
-        "unresolved_questions",
-    }
-)
-
-
-def _text_list(value: Any) -> bool:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def _check_trigger(run: RunPaths, trigger: Any) -> None:
     if not isinstance(trigger, dict) or not set(trigger) <= {"text", "ref", "digest"}:
         raise ContractError(INVALID_TRIGGER)
     _required_text(trigger, "text", "aggregation trigger text")
-    if ("ref" in trigger) != ("digest" in trigger):
+    if not valid_trigger_shape(trigger):
         raise ContractError(INVALID_TRIGGER)
     if "ref" in trigger:
         _check_trigger_ref(run, trigger["ref"], trigger["digest"])
@@ -91,13 +81,13 @@ def _check_identity(
 def _check_header(
     run: RunPaths, snap: Snapshot, report: dict[str, Any], number: int
 ) -> None:
-    if set(report) != _REPORT_FIELDS:
+    if set(report) != REPORT_FIELDS:
         raise ContractError(INVALID_REPORT_FIELDS)
     _check_identity(run, snap, report, number)
     _check_trigger(run, report["trigger"])
     if not (
-        _text_list(report["contradictions"])
-        and _text_list(report["unresolved_questions"])
+        valid_text_list(report["contradictions"])
+        and valid_text_list(report["unresolved_questions"])
     ):
         raise ContractError(INVALID_REPORT_LISTS)
 

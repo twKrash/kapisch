@@ -81,6 +81,8 @@ def _serialize_json(record: dict[str, Any], error_message: str) -> bytes:
         serialized = json.dumps(
             record, sort_keys=True, separators=(",", ":"), allow_nan=False
         )
+    except ContractError:
+        raise
     except (TypeError, ValueError, RecursionError) as exc:
         raise ContractError(error_message) from exc
     return (serialized + "\n").encode("utf-8")

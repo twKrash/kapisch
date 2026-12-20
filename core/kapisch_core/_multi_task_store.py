@@ -104,8 +104,8 @@ def owned_json(value: Any) -> dict[str, Any]:
     Round-tripping the canonical bytes drops subclass behavior (an overridden
     ``__eq__``), later mutation by the caller, and non-JSON values.
     """
-    record = require_object(value)
     try:
+        record = require_object(value)
         return json.loads(
             _serialize_json(record, SERIALIZE_FAILED),
             object_pairs_hook=_object_without_duplicate_keys,

@@ -10,7 +10,8 @@ from typing import Any
 
 from ._multi_task_attempts import RESULT_STATUSES
 from ._multi_task_store import Stored, TaskRecords
-from ._task_artifacts import ContractError
+from ._protocol_formats import is_sha256_digest
+from ._task_artifacts import _REF, ContractError
 
 REPORT_STATUSES = frozenset({"not_started", "missing", *RESULT_STATUSES})
 INVALID_REPORT_ENTRY = "invalid aggregation task entry"
@@ -22,6 +23,18 @@ TERMINAL_INEXACT = "terminal aggregation status must equal the persisted result"
 TERMINAL_NEEDS_RESULT = "terminal aggregation status needs result_ref"
 REFERENCE_MISMATCH = "aggregation reference or digest does not match persisted bytes"
 
+REPORT_FIELDS = frozenset(
+    {
+        "run_id",
+        "sequence",
+        "workorder_ref",
+        "workorder_digest",
+        "trigger",
+        "tasks",
+        "contradictions",
+        "unresolved_questions",
+    }
+)
 _REPORT_ENTRY_REQUIRED = frozenset(
     {"task_id", "status", "in_head", "evidence_refs", "findings"}
 )
@@ -124,6 +137,28 @@ def _valid_report_entry_types(entry: dict[str, Any]) -> bool:
         and entry["status"] in REPORT_STATUSES
         and isinstance(entry["findings"], str)
         and isinstance(entry["evidence_refs"], list)
+    )
+
+
+def valid_text_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def valid_trigger_shape(trigger: Any) -> bool:
+    if not isinstance(trigger, dict) or not set(trigger) <= {"text", "ref", "digest"}:
+        return False
+    text = trigger.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if ("ref" in trigger) != ("digest" in trigger):
+        return False
+    if "ref" not in trigger:
+        return True
+    ref, digest = trigger["ref"], trigger["digest"]
+    return (
+        isinstance(ref, str)
+        and _REF.fullmatch(ref) is not None
+        and is_sha256_digest(digest)
     )
 
 

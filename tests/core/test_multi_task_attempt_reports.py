@@ -26,7 +26,6 @@ REFERENCE = "aggregation reference or digest does not match persisted bytes"
 INVALID_REPORT = "invalid aggregation report record"
 NOT_CURRENT = "latest report is not current"
 NO_RESULT = "claim has no result: A"
-EVIDENCE_ITEM = {"ref": "tasks/A/outputs/x.txt", "sha256": "b" * 64}
 
 
 class RetryReportCase(ChainCase):
@@ -40,8 +39,17 @@ class RetryReportCase(ChainCase):
     def setUp(self) -> None:
         super().setUp()
         for slot, status in enumerate(self.statuses, start=1):
-            result = {"evidence": [EVIDENCE_ITEM]} if slot == 1 else None
-            self.attempt("A", slot, status, result=result)
+            self.attempt("A", slot, status)
+            if slot == 1:
+                claim = self.stored("tasks/A/claims/1.json")
+                self.evidence_item = {
+                    "ref": claim.record["output_ref"] + "x.txt",
+                    "sha256": "b" * 64,
+                }
+                path = self.run_dir / "tasks/A/results/1.json"
+                record = json.loads(path.read_text())
+                record["evidence"] = [self.evidence_item]
+                write_json(path, record)
 
     def refuses(self, message: str, call: Any, *args: Any) -> None:  # type: ignore[override]
         with self.assertRaisesRegex(ContractError, f"^{re.escape(message)}$"):
@@ -159,23 +167,26 @@ class StatusAndReportTests(RetryReportCase):
     def test_an_earlier_attempt_cites_only_its_own_evidence(self) -> None:
         self.report(
             self.tip_entry(
-                earlier_attempts=[self.item(1, evidence_refs=[EVIDENCE_ITEM])]
+                earlier_attempts=[self.item(1, evidence_refs=[self.evidence_item])]
             )
         )
-        other = {"ref": "tasks/A/outputs/y.txt", "sha256": "c" * 64}
+        other = {
+            "ref": self.evidence_item["ref"].rsplit("/", 1)[0] + "/y.txt",
+            "sha256": "c" * 64,
+        }
         bad = self.item(1, evidence_refs=[other])
         self.refuses(EVIDENCE, self.report, self.tip_entry(earlier_attempts=[bad]), 2)
 
     def test_the_tip_cannot_cite_an_earlier_attempts_evidence(self) -> None:
         self.refuses(
-            EVIDENCE, self.report, self.tip_entry(evidence_refs=[EVIDENCE_ITEM])
+            EVIDENCE, self.report, self.tip_entry(evidence_refs=[self.evidence_item])
         )
 
     def test_duplicate_serialized_keys_in_earlier_evidence_are_refused(self):
         evidence = {
-            "ref": EVIDENCE_ITEM["ref"],
+            "ref": self.evidence_item["ref"],
             DistinctKey("sha256", 1): "0" * 64,
-            DistinctKey("sha256", 2): EVIDENCE_ITEM["sha256"],
+            DistinctKey("sha256", 2): self.evidence_item["sha256"],
         }
         bad = self.item(1, evidence_refs=[evidence])
         with self.assertRaises(ContractError):
@@ -195,7 +206,11 @@ class StatusAndReportTests(RetryReportCase):
         self.assertFalse((self.run_dir / "gates").exists())
 
     def test_a_null_binding_is_not_absence(self) -> None:
-        lag = {**self.item(1), "status": "missing", "evidence_refs": [EVIDENCE_ITEM]}
+        lag = {
+            **self.item(1),
+            "status": "missing",
+            "evidence_refs": [self.evidence_item],
+        }
         lag = {k: v for k, v in lag.items() if not k.startswith("result_")}
         lag |= {"task_id": "A", "in_head": True, "findings": "x"}
         self.refuses(EVIDENCE, self.report, lag)
@@ -214,7 +229,10 @@ class StatusAndReportTests(RetryReportCase):
             self.item(
                 1,
                 evidence_refs=[
-                    {"ref": EVIDENCE_ITEM["ref"], "sha256": AlwaysEqual("0")}
+                    {
+                        "ref": self.evidence_item["ref"],
+                        "sha256": AlwaysEqual("0"),
+                    }
                 ],
             ),
         )

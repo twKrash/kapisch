@@ -11,10 +11,16 @@ import re
 import uuid
 from typing import Any
 
-from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, REPOSITORY_MODES, task_entries
+from ._multi_task_schema import (
+    _LOCAL_EXECUTION_ONLY,
+    REPOSITORY_MODES,
+    task_entries,
+    within_write_targets,
+)
+from ._multi_task_schema import OUTSIDE_TARGETS as _OUTSIDE_TARGETS
 from ._multi_task_store import Attempt, RunPaths, Stored, TaskRecords, slot_number
 from ._protocol_formats import is_capability_supported, is_sha256_digest
-from ._task_artifacts import ContractError
+from ._task_artifacts import _REF, ContractError, _required_id
 from ._task_governing_inputs import merge_governing_inputs
 
 RESULT_STATUSES = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -52,6 +58,22 @@ _CLAIM_FIELDS = frozenset(
         "capabilities",
     }
 )
+_RESULT_FIELDS = frozenset(
+    {
+        "run_id",
+        "task_id",
+        "attempt_seq",
+        "attempt_id",
+        "claim_ref",
+        "claim_digest",
+        "status",
+        "worker_invoked",
+        "reason",
+        "evidence",
+        "scope_violations",
+    }
+)
+_RESULT_FIELDS_WRITE = _RESULT_FIELDS | {"outputs"}
 _COMMIT = frozenset("0123456789abcdef")
 _ATTEMPT_ID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -109,6 +131,16 @@ def _claim_identity(
     )
 
 
+def _valid_workspace_id(value: Any) -> bool:
+    if type(value) is not str:
+        return False
+    try:
+        _required_id({"workspace_id": value}, "workspace_id", "workspace identity")
+    except ContractError:
+        return False
+    return True
+
+
 def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) -> bool:
     # Slot 1 has no ``retry_of``; every later slot links its predecessor.
     fields = _CLAIM_FIELDS if slot == 1 else _CLAIM_FIELDS | {"retry_of"}
@@ -117,9 +149,9 @@ def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) 
         and _claim_identity(run, task_id, slot, claim)
         and claim["mode"] in REPOSITORY_MODES
         and all(
-            isinstance(claim[key], str)
-            for key in ("workorder_ref", "workorder_digest", "workspace_id")
+            isinstance(claim[key], str) for key in ("workorder_ref", "workorder_digest")
         )
+        and _valid_workspace_id(claim["workspace_id"])
         and _is_commit(claim["base_commit"])
         and isinstance(claim["capabilities"], dict)
         and is_capability_supported(claim["capabilities"].get(_LOCAL_EXECUTION_ONLY))
@@ -139,14 +171,93 @@ def valid_report(record: dict[str, Any]) -> bool:
     )
 
 
-def _valid_result(claim: Stored, result: Stored, task_id: str, slot: int) -> bool:
+def _valid_evidence(value: Any, output_ref: str) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, dict)
+        and set(item) == {"ref", "sha256"}
+        and type(item["ref"]) is str
+        and _REF.fullmatch(item["ref"]) is not None
+        and item["ref"].startswith(output_ref)
+        and is_sha256_digest(item["sha256"])
+        for item in value
+    )
+
+
+def _valid_violations(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, dict)
+        and set(item) == {"path", "reason"}
+        and type(item["path"]) is str
+        and bool(item["path"])
+        and type(item["reason"]) is str
+        and bool(item["reason"].strip())
+        for item in value
+    )
+
+
+def _valid_outputs(value: Any) -> bool:
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if not isinstance(item, dict):
+            return False
+        path, kind = item.get("path"), item.get("kind")
+        if type(path) is not str:
+            return False
+        parts = path.split("/")
+        if "." in parts or ".." in parts:
+            return False
+        if kind == "deletion":
+            if set(item) != {"path", "kind"}:
+                return False
+        elif kind == "file":
+            if not {"path", "kind"} <= set(item) <= {"path", "kind", "sha256"}:
+                return False
+            if "sha256" in item and not is_sha256_digest(item["sha256"]):
+                return False
+        else:
+            return False
+    return True
+
+
+def _valid_output_scope(
+    outputs: list[dict[str, Any]], violations: list[dict[str, Any]], targets: list[str]
+) -> bool:
+    declared = {(item["path"], item["reason"]) for item in violations}
+    return all(
+        within_write_targets(item["path"], targets)
+        or (item["path"], _OUTSIDE_TARGETS) in declared
+        for item in outputs
+    )
+
+
+def _valid_result(
+    claim: Stored,
+    result: Stored,
+    task_id: str,
+    slot: int,
+    task_entry: dict[str, Any],
+) -> bool:
     """A result names its own task and attempt and the exact claim it ends."""
     record, claimed = result.record, claim.record
+    if not isinstance(record, dict):
+        return False
+    fields = _RESULT_FIELDS_WRITE if claimed["mode"] == "write" else _RESULT_FIELDS
+    if not (
+        set(record) == fields
+        and valid_report(record)
+        and _valid_evidence(record.get("evidence"), claimed["output_ref"])
+        and _valid_violations(record.get("scope_violations"))
+    ):
+        return False
+    if claimed["mode"] == "write":
+        outputs = record["outputs"]
+        if not _valid_outputs(outputs) or not _valid_output_scope(
+            outputs, record["scope_violations"], task_entry["write_targets"]
+        ):
+            return False
     return (
-        valid_report(record)
-        and isinstance(record.get("evidence"), list)
-        and isinstance(record.get("scope_violations"), list)
-        and record.get("task_id") == task_id
+        record.get("task_id") == task_id
         and record.get("run_id") == claimed["run_id"]
         and _is_slot(record.get("attempt_seq"), slot)
         and record.get("attempt_id") == claimed["attempt_id"]
@@ -193,6 +304,11 @@ def _check_claim(
     work, entry = _bound_entry(index, record)
     if entry["repository_access"]["mode"] != record["mode"]:
         raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+    if not all(
+        is_capability_supported(record["capabilities"].get(name))
+        for name in [*entry["required_capabilities"], _LOCAL_EXECUTION_ONLY]
+    ):
+        raise ContractError(f"{INVALID_CLAIM}: {task_id}")
     if record["attempt_id"] in seen:
         raise ContractError(f"{DUPLICATE_ATTEMPT}: {task_id}")
     seen.add(record["attempt_id"])
@@ -236,13 +352,13 @@ def _check_chain(
         bound = _check_claim(run, task_id, slot, attempt.claim, index, seen)
         if previous is not None:
             _check_successor(task_id, previous[0], attempt.claim, bound, previous[1])
-        work, _ = _bound_entry(index, attempt.claim.record)
+        work, entry = _bound_entry(index, attempt.claim.record)
         merged = merge_governing_inputs(inputs, work.record["governing_inputs"])
         if merged is None:
             raise ContractError(f"{INPUTS_CHANGED}: {task_id}")
         inputs = merged
         if attempt.result is not None and not _valid_result(
-            attempt.claim, attempt.result, task_id, slot
+            attempt.claim, attempt.result, task_id, slot, entry
         ):
             raise ContractError(f"{INVALID_RESULT}: {task_id}")
         previous = (attempt, bound)

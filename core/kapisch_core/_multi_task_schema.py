@@ -32,6 +32,7 @@ UNSAFE_TARGET = "invalid task write target"
 KAPISCH_TARGET = "write target is under .kapisch"
 INVALID_EVIDENCE_INPUT = "invalid task evidence input"
 INVALID_SCOPE_RESULT = "invalid task scope result"
+OUTSIDE_TARGETS = "output is outside the write targets"
 
 _WORKORDER_FIELDS = frozenset(
     {
@@ -218,3 +219,53 @@ def authority_binding(work: dict[str, Any]) -> tuple[Any, ...]:
 
 def task_entries(work: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {task["task_id"]: task for task in work["tasks"]}
+
+
+def within_write_targets(path: str, targets: list[str]) -> bool:
+    """The one target-membership rule shared by output collection and replay."""
+    return any(
+        path == target or (target.endswith("/") and path.startswith(target))
+        for target in targets
+    )
+
+
+def task_lineage(tasks: dict[str, dict[str, Any]], task_id: str) -> set[str]:
+    """``task_id`` and its transitive dependencies in a WorkOrder DAG."""
+    seen: set[str] = set()
+    pending = [task_id]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(tasks.get(current, {}).get("depends_on", []))
+    return seen
+
+
+def issue_lineage(
+    issue: dict[str, Any], tasks: dict[str, dict[str, Any]], task_id: str
+) -> tuple[bool, list[str]]:
+    """Whether a gate issue is run-wide, else the sorted lineage tasks it names."""
+    if issue.get("run_wide") is True:
+        return True, []
+    hits = task_lineage(tasks, task_id) & set(issue.get("affected_task_ids", []))
+    return False, sorted(hits)
+
+
+def valid_gate_issue(issue: Any, known: set[str]) -> bool:
+    """The one gate issue shape shared by publication and persisted reads."""
+    if not isinstance(issue, dict):
+        return False
+    description = issue.get("description")
+    if not isinstance(description, str) or not description.strip():
+        return False
+    scope = set(issue) - {"description"}
+    if scope == {"run_wide"}:
+        return issue["run_wide"] is True
+    if scope != {"affected_task_ids"}:
+        return False
+    ids = issue["affected_task_ids"]
+    return (
+        isinstance(ids, list)
+        and bool(ids)
+        and all(isinstance(item, str) and item in known for item in ids)
+    )

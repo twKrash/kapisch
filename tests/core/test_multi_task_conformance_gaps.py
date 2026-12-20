@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import dataclass
+from typing import Any
 
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
+    CAPABILITIES,
     gate_task,
     git,
     task,
@@ -27,6 +30,39 @@ STALE_HEAD = "expected WorkOrder does not match the head"
 UNASSESSED = "retry needs a current checkpoint assessment"
 NOT_ELIGIBLE_P = "predecessor is not eligible: P"
 OCCUPIED = "workspace is occupied by an open claim"
+
+
+@dataclass(frozen=True)
+class AdapterObservation:
+    launched: bool
+    stop_intent: bool
+    terminal_evidence: bool
+
+
+class PortableAdapterFixture:
+    """Deterministic test adapter for E20 stop classification; no production lifecycle."""
+
+    @staticmethod
+    def classify(observation: AdapterObservation) -> dict[str, Any] | None:
+        if not observation.launched:
+            return {
+                "status": "cancelled",
+                "worker_invoked": False,
+                "reason": "cancelled before launch",
+            }
+        if observation.stop_intent:
+            return {
+                "status": "cancelled",
+                "worker_invoked": True,
+                "reason": "operator stop intent",
+            }
+        if observation.terminal_evidence:
+            return {
+                "status": "interrupted",
+                "worker_invoked": True,
+                "reason": "supported interruption",
+            }
+        return None
 
 
 class CrashAndLostResponseTests(RetryCase, RecoveryBase):
@@ -221,21 +257,90 @@ class TransitionTests(RetryBase):
 
 
 class AdapterFactTests(RecoveryBase):
-    """E20: adapter terminal facts and scope evidence stay attached to the attempt."""
+    """E20: portable adapter stop-classification fixtures.
+
+    These fixtures stand in for the portable adapter's terminal classification;
+    the kernel records what the adapter reports and enforces retryability. No
+    production worker lifecycle, provisioning or workspace authentication exists.
+    """
 
     def setUp(self) -> None:
         super().setUp()
         self.start([task("A")])
 
-    def test_interrupted_is_retryable_and_cancelled_without_launch_is_not(self) -> None:
+    def adapter_result(self, observation: AdapterObservation) -> Any:
+        report = PortableAdapterFixture.classify(observation)
+        if report is None:
+            return None
+        return self.finish("A", **report)
+
+    def test_ordinary_interruption_is_recorded_as_interrupted(self) -> None:
+        self.claim("A")
+        self.adapter_result(
+            AdapterObservation(launched=True, stop_intent=False, terminal_evidence=True)
+        )
+        persisted = self.stored("tasks/A/results/1.json").record
+        self.assertEqual(persisted["status"], "interrupted")
+        self.assertTrue(persisted["worker_invoked"])
+        self.assertEqual(self.view("A"), (True, None, "retry_task"))
+        claim = self.retry()
+        self.assertEqual(claim.record["attempt_seq"], 2)
+
+    def test_operator_stop_then_disappearance_is_cancelled_never_interrupted(
+        self,
+    ) -> None:
+        self.claim("A")
+        self.adapter_result(
+            AdapterObservation(launched=True, stop_intent=True, terminal_evidence=False)
+        )
+        persisted = self.stored("tasks/A/results/1.json").record
+        self.assertEqual(persisted["status"], "cancelled")
+        self.assertNotEqual(persisted["status"], "interrupted")
+        self.assertTrue(persisted["worker_invoked"])
+        self.assertEqual(self.view("A"), (False, "cancelled", "replace_task"))
+        self.refuses("attempt is not retryable: A")
+
+    def test_cancellation_without_launch_on_retry_is_not_retryable(self) -> None:
         self.claim("A")
         self.finish("A", "interrupted")
-        self.expect("A", True, None, "retry_task")
         self.retry()
-        self.finish("A", "cancelled", worker_invoked=False)
-        result = self.stored("tasks/A/results/2.json").record
-        self.assertFalse(result["worker_invoked"])
-        self.expect("A", False, "cancelled", "replace_task")
+        result = self.adapter_result(
+            AdapterObservation(
+                launched=False, stop_intent=False, terminal_evidence=False
+            )
+        )
+        self.assertEqual(result.record["attempt_seq"], 2)
+        persisted = self.stored("tasks/A/results/2.json")
+        self.assertEqual(persisted.record["status"], "cancelled")
+        self.assertFalse(persisted.record["worker_invoked"])
+        self.assertEqual(self.view("A"), (False, "cancelled", "replace_task"))
+        self.refuses("attempt is not retryable: A")
+
+    def test_unresolved_vanished_worker_leaves_claim_open(self) -> None:
+        claim = self.claim("A")
+        result = self.adapter_result(
+            AdapterObservation(
+                launched=True, stop_intent=False, terminal_evidence=False
+            )
+        )
+        self.assertIsNone(result)
+        self.assertFalse((self.run_dir / "tasks/A/results/1.json").exists())
+        self.assertEqual(self.view("A"), (False, "open_claim", "adapter_result"))
+        head = self.stored("workorders/1.json")
+        before = self.files()
+        with self.assertRaisesRegex(ContractError, "^claim has no result: A$"):
+            self.api(
+                "retry_task",
+                "A",
+                workspace_id="ws-1",
+                capabilities=CAPABILITIES,
+                expected_workorder_ref=head.ref,
+                expected_workorder_digest=head.digest,
+                expected_result_ref="tasks/A/results/1.json",
+                expected_result_digest="0" * 64,
+            )
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.stored("tasks/A/claims/1.json").digest, claim.digest)
 
     def test_a_retry_does_not_publish_another_decision(self) -> None:
         self.claim("A")

@@ -5,11 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ._multi_task_attempt_view import check_entry_shape, check_report_entry
+from ._multi_task_attempt_view import (
+    REPORT_FIELDS,
+    check_entry_shape,
+    check_report_entry,
+    valid_text_list,
+    valid_trigger_shape,
+)
 from ._multi_task_attempts import INVALID_CLAIM
 from ._multi_task_carry_forward import check_claim_edges, check_entry
 from ._multi_task_records import History, load_history
-from ._multi_task_schema import task_entries
+from ._multi_task_schema import task_entries, valid_gate_issue
 from ._multi_task_store import (
     RunPaths,
     Stored,
@@ -19,7 +25,8 @@ from ._multi_task_store import (
     load_numbered,
     slot_number,
 )
-from ._task_artifacts import ContractError
+from ._protocol_formats import is_sha256_digest
+from ._task_artifacts import ContractError, _required_id
 
 INVALID_GATE = "invalid gate record"
 INVALID_REPORT = "invalid aggregation report record"
@@ -29,6 +36,38 @@ _TASK_REQUIRED = frozenset({"task_id", "eligibility", "reason"})
 _TASK_ACCEPTED = frozenset({"accepted_result_ref", "accepted_result_digest"})
 _TASK_OPTIONAL = frozenset({"carry_forward"})
 _ELIGIBILITIES = frozenset({"eligible", "ineligible", "pending"})
+_COMPLETION_FIELDS = frozenset({"complete", "reason", "decision_set"})
+
+
+def _valid_decision_set(value: Any) -> bool:
+    if not isinstance(value, list):
+        return False
+    ids = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {
+            "decision_id",
+            "decision_digest",
+        }:
+            return False
+        try:
+            _required_id(item, "decision_id", "decision identity")
+        except ContractError:
+            return False
+        if not is_sha256_digest(item["decision_digest"]):
+            return False
+        ids.append(item["decision_id"])
+    return all(left < right for left, right in zip(ids, ids[1:]))
+
+
+def valid_completion_shape(completion: Any) -> bool:
+    return (
+        isinstance(completion, dict)
+        and set(completion) == _COMPLETION_FIELDS
+        and completion["complete"] is True
+        and isinstance(completion["reason"], str)
+        and bool(completion["reason"].strip())
+        and _valid_decision_set(completion["decision_set"])
+    )
 
 
 @dataclass(frozen=True)
@@ -83,23 +122,32 @@ def _check_claim_gates(
             previous = attempt
 
 
-def _valid_issue(issue: dict[str, Any]) -> bool:
-    ids = issue.get("affected_task_ids")
-    return issue.get("run_wide") is True or (
-        isinstance(ids, list)
-        and bool(ids)
-        and all(isinstance(item, str) for item in ids)
-    )
-
-
-def _report_rules(report: Stored, history: History) -> None:
-    """Validate a persisted report against the attempts and WorkOrder it describes."""
+def _report_header(report: Stored) -> dict[str, Any]:
+    """Validate the static report fields without re-reading mutable files."""
     record = report.record
+    if not isinstance(record, dict) or set(record) != REPORT_FIELDS:
+        raise ContractError(INVALID_REPORT)
+    if type(record.get("sequence")) is not int or record["sequence"] != slot_number(
+        report
+    ):
+        raise ContractError(INVALID_REPORT)
+    if not (
+        valid_text_list(record.get("contradictions"))
+        and valid_text_list(record.get("unresolved_questions"))
+        and valid_trigger_shape(record.get("trigger"))
+    ):
+        raise ContractError(INVALID_REPORT)
     tasks = record.get("tasks")
     if not isinstance(tasks, list):
         raise ContractError(INVALID_REPORT)
     for entry in tasks:
         check_entry_shape(entry)
+    return record
+
+
+def _report_target(
+    record: dict[str, Any], history: History
+) -> tuple[int, Stored, list[Any]]:
     target = next(
         (
             (index, work)
@@ -112,6 +160,14 @@ def _report_rules(report: Stored, history: History) -> None:
     if target is None:
         raise ContractError(INVALID_REPORT)
     index, work = target
+    if record.get("run_id") != work.record["run_id"]:
+        raise ContractError(INVALID_REPORT)
+    trigger = record["trigger"]
+    if "ref" in trigger and not trigger["ref"].startswith(
+        f".kapisch/runs/{work.record['run_id']}/"
+    ):
+        raise ContractError(INVALID_REPORT)
+    tasks = record["tasks"]
     expected_ids = {
         task["task_id"]
         for revision in history.revisions[: index + 1]
@@ -120,6 +176,13 @@ def _report_rules(report: Stored, history: History) -> None:
     ids = [entry["task_id"] for entry in tasks]
     if len(ids) != len(set(ids)) or set(ids) != expected_ids:
         raise ContractError(INVALID_REPORT)
+    return index, work, tasks
+
+
+def _report_rules(report: Stored, history: History) -> None:
+    """Validate a persisted report against the attempts and WorkOrder it describes."""
+    record = _report_header(report)
+    _, work, tasks = _report_target(record, history)
     in_head = set(task_entries(work.record))
     for entry in tasks:
         task_id = entry["task_id"]
@@ -196,26 +259,40 @@ def valid_gate_task_shape(entry: Any, known: set[str]) -> bool:
     return accepted == (_TASK_ACCEPTED if entry["eligibility"] == "eligible" else set())
 
 
+def _gate_structure(
+    record: dict[str, Any], report: Stored, history: History
+) -> list[Any]:
+    tasks = record.get("tasks")
+    if (
+        not _GATE_REQUIRED <= set(record) <= _GATE_REQUIRED | {"completion"}
+        or not isinstance(tasks, list)
+        or not _valid_list(record, "issues")
+    ):
+        raise ContractError(INVALID_GATE)
+    report_ids = [entry["task_id"] for entry in report.record["tasks"]]
+    known = set(report_ids)
+    ever = {
+        task["task_id"]
+        for revision in history.revisions
+        for task in revision.record["tasks"]
+    }
+    if not all(valid_gate_issue(issue, ever) for issue in record["issues"]):
+        raise ContractError(INVALID_GATE)
+    if "completion" in record and not valid_completion_shape(record["completion"]):
+        raise ContractError(INVALID_GATE)
+    ids = []
+    for entry in tasks:
+        if not valid_gate_task_shape(entry, known):
+            raise ContractError(INVALID_GATE)
+        ids.append(entry["task_id"])
+    if len(ids) != len(set(ids)) or set(ids) != known:
+        raise ContractError(INVALID_GATE)
+    return tasks
+
+
 def _check_gate_record(gate: Stored, report: Stored, history: History) -> None:
     try:
-        record = gate.record
-        tasks = record.get("tasks")
-        if (
-            not _GATE_REQUIRED <= set(record) <= _GATE_REQUIRED | {"completion"}
-            or not isinstance(tasks, list)
-            or not _valid_list(record, "issues")
-            or not all(_valid_issue(issue) for issue in record["issues"])
-        ):
-            raise ContractError(INVALID_GATE)
-        report_ids = [entry["task_id"] for entry in report.record["tasks"]]
-        known = set(report_ids)
-        ids = []
-        for entry in tasks:
-            if not valid_gate_task_shape(entry, known):
-                raise ContractError(INVALID_GATE)
-            ids.append(entry["task_id"])
-        if len(ids) != len(set(ids)) or set(ids) != known:
-            raise ContractError(INVALID_GATE)
+        tasks = _gate_structure(gate.record, report, history)
         reported = {e["task_id"]: e["status"] for e in report.record["tasks"]}
         for entry in tasks:
             if entry["eligibility"] == "eligible" and not _eligible_is_admissible(
