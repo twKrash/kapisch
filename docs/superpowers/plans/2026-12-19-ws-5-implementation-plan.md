@@ -1,6 +1,6 @@
 # WS-5 implementation plan
 
-**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done (`b225f36`), slice 7 in progress (owner go-ahead 2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead.
+**Status:** slice 1 done (commit `31d70dc`), slice 2 done (commit `f94b679`), slice 3 done (commit `324a58b`), slice 4 done (commits `573f368`, `52ebd53`), slice 5 done (`b01403c`), slice 6 done (`b225f36`), slice 7 done (2026-12-20). All slices ship on one branch as one PR (owner, 2026-12-19). Each later slice starts only after its own owner go-ahead. No commit hash is recorded for slices 6 and 7 (owner, 2026-12-20): hashes serve no purpose here.
 **Governing design:** [WS-5 design](../specs/2026-12-18-ws-5-local-retry-design.md) (decisions a to l, sections 3, 8, 9). This plan records order, scope and the engineering choices made while implementing; it does not change the design.
 
 ## Slices
@@ -13,7 +13,7 @@
 | 4 | Attempt-aware report, gate, Outcome, closure | done (`573f368`, `52ebd53`) |
 | 5 | Carry-forward and compatibility, historical replay | done (`b01403c`) |
 | 6 | Retry transition (first producer of claims 2 and 3) | done |
-| 7 | Recovery view, conformance matrix, locked status snapshot | in progress |
+| 7 | Recovery view, conformance matrix, locked status snapshot | done |
 
 ## Slice 2: attempt history and replay validation (done, `f94b679`)
 
@@ -113,7 +113,7 @@
 
 **Left for slice 7.** E16 with an unresolved *retry* claim on a removed task, both revision and retry orderings as a coordinated race, the complete linked-worktree write-task scenario (E2), crash injection and Git interleavings (the Run lock serializes Run writers, not independent Git operations).
 
-## Slice 7: recovery view, conformance matrix, locked status snapshot (in progress)
+## Slice 7: recovery view, conformance matrix, locked status snapshot (done)
 
 **Investigation** (`oracle`, read-only, 2026-12-20; engineering choices, no owner question open):
 
@@ -154,7 +154,7 @@
 | E22 | execution; retry; matrix | |
 | E23 | recovery (every row, every blocked row also refused by `retry_task`; stale and rejected assessments; cancelled before exhausted); matrix (removed task with an open retry claim keeps the adapter action and occupancy, refuses closure, then closes after the result, report and gate) | removal of a task with an open *initial* claim, an unrelated later revision, an outdated assessment target for a checkpoint |
 
-**Not done, left for an owner decision:** crash injection between records and Git interleavings (the Run lock serializes Run writers, not independent Git operations), plus the "Not covered" cells above. Each is a bounded focused test group, none a design change. Tracker (`product-realignment-tracker.md`) is updated only when WS-5 ends: `IMPLEMENTED / AWAITING REVIEW`, never DONE before a verified merge.
+**Remaining, test-only (owner decision pending whether to write them now or defer):** crash injection between records and the lost claim response; Git interleavings (the Run lock serializes Run writers, not independent Git operations); removal with an open *initial* claim; stale staged governing input at retry; a divergent or missing Git object and a removed or foreign checkout; an invalid predecessor at a closed restart; an already-claimed dependent kept while a new one is denied; the public one-node retry through dispatch; direct, transitive and unrelated issue independence for a retried task; deterministic adapter stop classification and cancellation followed by a new task ID; an outdated checkpoint assessment target and an unrelated later revision. Each is a bounded focused test group; no design change or known production change is needed. The other "Not covered" cells above are covered by the listed gaps. Tracker updated to `IMPLEMENTED / AWAITING REVIEW`; never DONE before a verified merge.
 
 ## Python 3.14
 
