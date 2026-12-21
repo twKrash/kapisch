@@ -26,7 +26,7 @@ Use ordinary file-reading and search tools (using the harness's native read/sear
 
 - For code/revision/implementation targets, retrieve `review.md` and applicable `risk.md` procedures to preserve diff-causal reasoning, behavioral/invariant matrices, depth, severity, and verification safeguards. Do not load these diff-specific procedures for documentation-only review unless a discovered relationship makes them relevant; For document-only targets, use the universal baseline and target-specific methods only; diff-specific matrices only for code/change targets.
 - For claims, terms, requirements, examples, or invariants compared across artifacts, retrieve `reviewer-methodologies/semantic-consistency.md`.
-- For dependencies, producers/consumers, traceability, implementation coverage, acceptance or verification obligations, retrieve `reviewer-methodologies/dependencies-and-traceability.md`.
+- For dependencies, producers/consumers, persisted records and their readers, traceability, implementation coverage, acceptance or verification obligations, retrieve `reviewer-methodologies/dependencies-and-traceability.md`.
 - For sources of truth, status, decision attribution, ownership, approval, or generated authority, retrieve `reviewer-methodologies/authority-and-ownership.md`.
 - For versions, status transitions, sequencing, supersession, recovery, or continuation, retrieve `reviewer-methodologies/temporal-and-lifecycle-consistency.md`.
 - For material correctness/coverage/safety claims, test adequacy, negative cases, or observed behavior, retrieve `reviewer-methodologies/proof-obligations-and-evidence-quality.md`.
