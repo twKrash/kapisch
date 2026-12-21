@@ -220,6 +220,9 @@ class PackageTests(unittest.TestCase):
         contract = json.loads(blocks[0])
         self.assertEqual(set(contract), {"envelope", "records", "enums", "diagnostics"})
         # Each task adds the comparison for the constants it creates (V2R-020).
+        from kapisch_core import _multi_task_attempt_view as attempt_view
+        from kapisch_core import _multi_task_attempts as attempts
+        from kapisch_core import _multi_task_carry_forward as carry_forward
         from kapisch_core import _multi_task_execution as execution
         from kapisch_core import _multi_task_outputs as outputs
         from kapisch_core import _multi_task_records as records
@@ -236,14 +239,16 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(
             contract["enums"],
             {
-                "result_status": sorted(snapshot.RESULT_STATUSES),
-                "report_status": contract["enums"]["report_status"],
-                "gate_eligibility": contract["enums"]["gate_eligibility"],
+                "result_status": sorted(attempts.RESULT_STATUSES),
+                "report_status": sorted(attempt_view.REPORT_STATUSES),
+                "gate_eligibility": sorted(snapshot._ELIGIBILITIES),
                 "scope_result": sorted(schema.SCOPE_RESULTS),
                 "repository_mode": sorted(schema.REPOSITORY_MODES),
             },
         )
         modules = {
+            "attempts": attempts,
+            "carry_forward": carry_forward,
             "records": records,
             "schema": schema,
             "snapshot": snapshot,
@@ -266,17 +271,24 @@ class PackageTests(unittest.TestCase):
                 for label, module in sorted(modules.items())
             },
         )
-        implemented = {
-            "create_multi_task_run",
-            "publish_multi_task_decision",
-            "publish_multi_task_applicability",
-            "publish_workorder_revision",
-            "claim_task",
-            "record_attempt_result",
-        }
+        self.assertEqual(
+            contract["records"],
+            {
+                "run.json": "create_multi_task_run",
+                "decisions/<decision_id>.json": "publish_multi_task_decision",
+                "applicability/<n>.json": "publish_multi_task_applicability",
+                "workorders/<n>.json": "publish_workorder_revision",
+                "tasks/<task_id>/claims/1.json": "claim_task",
+                "tasks/<task_id>/claims/<n>.json (n > 1)": "retry_task",
+                "tasks/<task_id>/results/<n>.json": "record_attempt_result",
+                "aggregations/<n>.json": "record_aggregation",
+                "gates/<n>.json": "record_gate",
+                "outcome.json": "publish_multi_task_outcome",
+            },
+        )
         for producer in contract["records"].values():
-            if producer in implemented:
-                self.assertTrue(callable(getattr(multi_task, producer)))
+            self.assertIn(producer, multi_task.__all__)
+            self.assertTrue(callable(getattr(multi_task, producer)))
 
 
 if __name__ == "__main__":

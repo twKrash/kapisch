@@ -17,6 +17,7 @@ from kapisch_core._multi_task_snapshot import load_snapshot
 from kapisch_core._multi_task_status import NO_COMPLETION, completion_failure
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
+    CAPABILITIES,
     MultiTaskCase,
     gate_task,
     task,
@@ -301,7 +302,7 @@ class ConsumedEvidenceTests(ValidationCase):
     def test_a_forged_report_cannot_make_a_failed_result_eligible(self) -> None:
         self.forge_report_success()
         self.refuses(
-            "eligible task is not succeeded in the report",
+            "invalid aggregation report record",
             self.publish_gate,
             1,
             [gate_task("A", "eligible", self.result), gate_task("B", "ineligible")],
@@ -320,8 +321,8 @@ class ConsumedEvidenceTests(ValidationCase):
                 gate_task("B", "ineligible"),
             ],
         )
-        self.refuses("invalid gate record", self.status)
-        self.refuses("invalid gate record", self.claim, "B")
+        self.refuses("invalid aggregation report record", self.status)
+        self.refuses("invalid aggregation report record", self.claim, "B")
 
     def test_a_persisted_issue_must_name_a_task(self) -> None:
         issue = {"description": "bad", "affected_task_ids": ["A"]}
@@ -494,6 +495,24 @@ class ClaimRecordTests(ValidationCase):
             {"base_commit": 5},
             {"base_commit": "abc"},
             {"base_commit": "g" * 40},
+            {"capabilities": {}},
+            {
+                "capabilities": {
+                    name: entry
+                    for name, entry in CAPABILITIES.items()
+                    if name != "local_execution_only"
+                }
+            },
+            *(
+                {"capabilities": {**CAPABILITIES, "local_execution_only": declared}}
+                for declared in (
+                    "supported",
+                    {"status": "unsupported", "reason": "r"},
+                    {"status": "supported", "reason": " "},
+                    {"status": "supported", "reason": 7},
+                    {"status": "supported"},
+                )
+            ),
         ):
             with self.subTest(changes=changes):
                 self.rewrite("tasks/A/claims/1.json", **changes)
@@ -549,7 +568,8 @@ class LatestRecordTests(ValidationCase):
             2, decision, applicability, [task("A"), task("B", depends_on=["A"])]
         )
         self.rewrite("gates/1.json", tasks=[pending])
-        self.refuses("predecessor is not eligible: A", self.claim, "B")
+        self.refuses("invalid gate record", self.claim, "B")
+        self.refuses("invalid gate record", self.status)
 
     def test_a_report_without_a_gate_does_not_complete(self) -> None:
         message = "latest gate does not declare completion"

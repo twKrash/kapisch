@@ -9,19 +9,27 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_carry_forward import check_entry
 from ._multi_task_records import open_run
-from ._multi_task_snapshot import Snapshot, ever_task_ids, load_snapshot
+from ._multi_task_schema import valid_gate_issue
+from ._multi_task_snapshot import (
+    Snapshot,
+    ever_task_ids,
+    load_snapshot,
+    require_report_attempts,
+    valid_completion_shape,
+    valid_gate_task_shape,
+)
 from ._multi_task_status import DECISION_SET_STALE, current_decision_set
 from ._multi_task_store import (
     Stored,
     open_for_write,
+    owned_json_outcome,
     publish,
-    require_object,
     slot_number,
 )
 from ._task_artifacts import ContractError, _required_text
 
-ELIGIBILITIES = frozenset({"eligible", "ineligible", "pending"})
 INVALID_GATE_FIELDS = "invalid gate fields"
 GATE_REPORT_MISSING = "gate judges a missing aggregation report"
 GATE_NOT_NEWER = "gate must judge a newer report than every existing gate"
@@ -34,8 +42,6 @@ INVALID_ISSUE = "invalid gate issue"
 INVALID_COMPLETION = "invalid gate completion"
 
 _GATE_REQUIRED = frozenset({"report_ref", "report_digest", "tasks", "issues"})
-_TASK_REQUIRED = frozenset({"task_id", "eligibility", "reason"})
-_TASK_ACCEPTED = frozenset({"accepted_result_ref", "accepted_result_digest"})
 _COMPLETION_FIELDS = frozenset({"complete", "reason", "decision_set"})
 
 
@@ -43,22 +49,14 @@ def _judged_report(snap: Snapshot, gate: dict[str, Any]) -> Stored:
     report = next((r for r in snap.reports if r.ref == gate.get("report_ref")), None)
     if report is None or report.digest != gate.get("report_digest"):
         raise ContractError(GATE_REPORT_MISSING)
+    require_report_attempts(report, snap.history)
     return report
 
 
 def _check_task_shape(entry: Any, known: set[str]) -> None:
-    if (
-        not isinstance(entry, dict)
-        or not _TASK_REQUIRED <= set(entry) <= _TASK_REQUIRED | _TASK_ACCEPTED
-        or not isinstance(entry["task_id"], str)
-        or entry["task_id"] not in known
-        or not isinstance(entry["eligibility"], str)
-        or entry["eligibility"] not in ELIGIBILITIES
-    ):
-        raise ContractError(INVALID_GATE_TASKS)
-    _required_text(entry, "reason", "gate task reason")
-    accepted = set(entry) & _TASK_ACCEPTED
-    if accepted != (_TASK_ACCEPTED if entry["eligibility"] == "eligible" else set()):
+    if isinstance(entry, dict) and "reason" in entry:
+        _required_text(entry, "reason", "gate task reason")
+    if not valid_gate_task_shape(entry, known):
         raise ContractError(INVALID_GATE_TASKS)
 
 
@@ -67,7 +65,8 @@ def _check_eligible(
 ) -> None:
     """``eligible`` needs a succeeded report entry, the persisted result, no violations."""
     records = snap.history.tasks.get(entry["task_id"])
-    result = records.result if records else None
+    tip = records.tip if records else None
+    result = tip.result if tip else None
     if (
         reported["status"] != "succeeded"
         or result is None
@@ -81,27 +80,9 @@ def _check_eligible(
         raise ContractError(HAS_VIOLATIONS)
 
 
-def _known_ids(value: Any, known: set[str]) -> bool:
-    return (
-        isinstance(value, list)
-        and bool(value)
-        and all(isinstance(item, str) and item in known for item in value)
-    )
-
-
 def _check_issue(issue: Any, known: set[str]) -> None:
     """An issue is run-wide or names a non-empty set of known tasks (V2R-016)."""
-    if not isinstance(issue, dict):
-        raise ContractError(INVALID_ISSUE)
-    _required_text(issue, "description", "gate issue description")
-    scope = set(issue) - {"description"}
-    if scope == {"run_wide"}:
-        valid = issue["run_wide"] is True
-    else:
-        valid = scope == {"affected_task_ids"} and _known_ids(
-            issue["affected_task_ids"], known
-        )
-    if not valid:
+    if not valid_gate_issue(issue, known):
         raise ContractError(INVALID_ISSUE)
 
 
@@ -113,15 +94,19 @@ def _check_completion(snap: Snapshot, completion: Any) -> None:
     ):
         raise ContractError(INVALID_COMPLETION)
     _required_text(completion, "reason", "gate completion reason")
+    if not valid_completion_shape(completion):
+        raise ContractError(INVALID_COMPLETION)
     if completion["decision_set"] != current_decision_set(snap):
         raise ContractError(DECISION_SET_STALE)
 
 
-def _check_tasks(snap: Snapshot, tasks: list[Any], reported: dict[str, Any]) -> None:
+def _check_tasks(snap: Snapshot, tasks: list[Any], report: Stored) -> None:
+    reported = {e["task_id"]: e for e in report.record["tasks"]}
     for entry in tasks:
         _check_task_shape(entry, set(reported))
         if entry["eligibility"] == "eligible":
             _check_eligible(snap, entry, reported[entry["task_id"]])
+        check_entry(entry, report, snap.history)
     ids = [entry["task_id"] for entry in tasks]
     if len(ids) != len(set(ids)) or set(ids) != set(reported):
         raise ContractError(GATE_COVERAGE)
@@ -132,7 +117,7 @@ def _check_gate(snap: Snapshot, gate: dict[str, Any], report: Stored) -> None:
         raise ContractError(INVALID_GATE_FIELDS)
     if not isinstance(gate["tasks"], list) or not isinstance(gate["issues"], list):
         raise ContractError(INVALID_GATE_TASKS)
-    _check_tasks(snap, gate["tasks"], {e["task_id"]: e for e in report.record["tasks"]})
+    _check_tasks(snap, gate["tasks"], report)
     for issue in gate["issues"]:
         _check_issue(issue, set(ever_task_ids(snap)))
     if "completion" in gate:
@@ -148,8 +133,12 @@ def record_gate(
 ) -> Stored:
     """Publish the gate judging report ``n`` as ``gates/<n>.json``."""
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(gate)
     with open_for_write(run):
-        gate = require_object(gate)
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        gate = owned
         snap = load_snapshot(run)
         report = _judged_report(snap, gate)
         number = slot_number(report)

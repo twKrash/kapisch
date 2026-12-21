@@ -19,8 +19,8 @@ from ._multi_task_store import (
     load_numbered,
     locked,
     open_for_write,
+    owned_json_outcome,
     publish,
-    require_object,
 )
 from ._task_artifacts import ContractError, _required_id, _serialize_json
 from ._task_authority import _validate_applicability, _validate_governing_binding
@@ -37,7 +37,7 @@ from .task_contract import create_run
 
 def create_multi_task_run(state_root: str | Path, *, source_root: str | Path) -> str:
     """Create an expanded Run and return its explicit Run reference."""
-    state, source = _validated_roots(state_root, source_root)
+    state, source = _validated_roots(state_root, source_root, exact=True)
     run = RunPaths(state, source, create_run(state))
     with locked(run):
         publish(run, "run.json", new_envelope(run.run_id))
@@ -53,19 +53,25 @@ def publish_multi_task_decision(
 ) -> Stored:
     """Publish a WS-2 HumanDecision keyed by its ID, serialized with the Outcome."""
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(decision)
     with open_for_write(run):
-        decision = require_object(decision)
-        decision_id = _required_id(decision, "decision_id", "decision identity")
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        owned_decision = owned
+        decision_id = _required_id(owned_decision, "decision_id", "decision identity")
         ref = f"{run.directory}/decisions/{decision_id}.json"
-        _validate_decision_fields(decision, run.directory, ref)
+        _validate_decision_fields(owned_decision, run.directory, ref)
         records = decision_records(run)
         if ref not in records:
             staged = {
                 **records,
-                ref: _DecisionRecord(ref, canonical_digest(decision), decision),
+                ref: _DecisionRecord(
+                    ref, canonical_digest(owned_decision), owned_decision
+                ),
             }
             _validate_supersession_graph(run.state, run.directory, staged)
-        return publish(run, f"decisions/{decision_id}.json", decision)
+        return publish(run, f"decisions/{decision_id}.json", owned_decision)
 
 
 def _expected_applicability_work(
@@ -89,23 +95,31 @@ def publish_multi_task_applicability(
 ) -> Stored:
     """Publish a WS-2 applicability record as the next numbered slot."""
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(applicability)
     with open_for_write(run):
-        applicability = require_object(applicability)
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        owned_applicability = owned
         decisions = decision_records(run)
-        ref = applicability.get("decision_ref")
+        ref = owned_applicability.get("decision_ref")
         record = decisions.get(ref) if isinstance(ref, str) else None
         if record is None:
             raise ContractError(_MISSING_DECISION)
-        work = _expected_applicability_work(run, applicability, record.decision)
+        work = _expected_applicability_work(run, owned_applicability, record.decision)
         _validated_governing_inputs(work["governing_inputs"])
-        _validate_applicability(applicability, work, record.decision, record.digest)
-        _validate_governing_binding(run.state, work, record.decision, applicability)
+        _validate_applicability(
+            owned_applicability, work, record.decision, record.digest
+        )
+        _validate_governing_binding(
+            run.state, work, record.decision, owned_applicability
+        )
         slots = load_numbered(run, "applicability")
-        data = _serialize_json(applicability, "invalid canonical JSON")
+        data = _serialize_json(owned_applicability, "invalid canonical JSON")
         for slot in slots:
             if _serialize_json(slot.record, "invalid canonical JSON") == data:
                 return slot
-        return publish(run, f"applicability/{len(slots) + 1}.json", applicability)
+        return publish(run, f"applicability/{len(slots) + 1}.json", owned_applicability)
 
 
 def publish_workorder_revision(
@@ -117,11 +131,15 @@ def publish_workorder_revision(
 ) -> Stored:
     """Publish revision ``revision_seq`` after the revision rules pass."""
     run = open_run(state_root, run_ref, source_root)
+    owned, failure = owned_json_outcome(workorder)
     with open_for_write(run):
-        workorder = require_object(workorder)
+        if failure is not None:
+            raise failure
+        assert owned is not None
+        owned_workorder = owned
         history = load_history(run)
-        sequence = workorder.get("revision_seq")
+        sequence = owned_workorder.get("revision_seq")
         if type(sequence) is int and 1 <= sequence <= len(history.revisions):
-            return publish(run, f"workorders/{sequence}.json", workorder)
-        validate_revision(run, history, workorder)
-        return publish(run, f"workorders/{sequence}.json", workorder)
+            return publish(run, f"workorders/{sequence}.json", owned_workorder)
+        validate_revision(run, history, owned_workorder)
+        return publish(run, f"workorders/{sequence}.json", owned_workorder)

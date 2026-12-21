@@ -11,6 +11,8 @@ from ._task_governing_inputs import _validated_governing_inputs
 
 SCOPE_RESULTS = ("in_scope", "out_of_scope", "ambiguous")
 REPOSITORY_MODES = ("read", "write")
+# Required on every expanded-Run claim; the kernel adds it, a WorkOrder never names it.
+_LOCAL_EXECUTION_ONLY = "local_execution_only"
 
 INVALID_WORKORDER_FIELDS = "invalid WorkOrder fields"
 WORKORDER_RUN_MISMATCH = "WorkOrder run mismatch"
@@ -30,6 +32,7 @@ UNSAFE_TARGET = "invalid task write target"
 KAPISCH_TARGET = "write target is under .kapisch"
 INVALID_EVIDENCE_INPUT = "invalid task evidence input"
 INVALID_SCOPE_RESULT = "invalid task scope result"
+OUTSIDE_TARGETS = "output is outside the write targets"
 
 _WORKORDER_FIELDS = frozenset(
     {
@@ -203,5 +206,66 @@ def validate_workorder_shape(work: Any, run_id: str, number: int) -> None:
     _validate_dag(tasks)
 
 
+def authority_binding(work: dict[str, Any]) -> tuple[Any, ...]:
+    """The validated WorkOrder inputs that govern reuse, independent of task edits."""
+    return (
+        work["decision_ref"],
+        work["decision_digest"],
+        work["applicability_ref"],
+        work["applicability_digest"],
+        frozenset(_validated_governing_inputs(work["governing_inputs"])),
+    )
+
+
 def task_entries(work: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {task["task_id"]: task for task in work["tasks"]}
+
+
+def within_write_targets(path: str, targets: list[str]) -> bool:
+    """The one target-membership rule shared by output collection and replay."""
+    return any(
+        path == target or (target.endswith("/") and path.startswith(target))
+        for target in targets
+    )
+
+
+def task_lineage(tasks: dict[str, dict[str, Any]], task_id: str) -> set[str]:
+    """``task_id`` and its transitive dependencies in a WorkOrder DAG."""
+    seen: set[str] = set()
+    pending = [task_id]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(tasks.get(current, {}).get("depends_on", []))
+    return seen
+
+
+def issue_lineage(
+    issue: dict[str, Any], tasks: dict[str, dict[str, Any]], task_id: str
+) -> tuple[bool, list[str]]:
+    """Whether a gate issue is run-wide, else the sorted lineage tasks it names."""
+    if issue.get("run_wide") is True:
+        return True, []
+    hits = task_lineage(tasks, task_id) & set(issue.get("affected_task_ids", []))
+    return False, sorted(hits)
+
+
+def valid_gate_issue(issue: Any, known: set[str]) -> bool:
+    """The one gate issue shape shared by publication and persisted reads."""
+    if not isinstance(issue, dict):
+        return False
+    description = issue.get("description")
+    if not isinstance(description, str) or not description.strip():
+        return False
+    scope = set(issue) - {"description"}
+    if scope == {"run_wide"}:
+        return issue["run_wide"] is True
+    if scope != {"affected_task_ids"}:
+        return False
+    ids = issue["affected_task_ids"]
+    return (
+        isinstance(ids, list)
+        and bool(ids)
+        and all(isinstance(item, str) and item in known for item in ids)
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -12,7 +13,9 @@ from unittest import mock
 
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
+    CAPABILITIES,
     MultiTaskCase,
+    add_linked_worktree,
     gate_task,
     git,
     task,
@@ -21,6 +24,9 @@ from multi_task_fixtures import (
 )
 
 OCCUPIED = "workspace is occupied by an open claim"
+DIRTY = "workspace has uncommitted changes"
+LOCAL = "local_execution_only"
+ADAPTER_DECLARATION = {"status": "supported", "reason": "fixture adapter"}
 NOT_IN_HEAD = "task is not in the head WorkOrder"
 ALREADY_CLAIMED = "task already claimed"
 RUN_WIDE = "latest gate lists a run-wide issue"
@@ -203,10 +209,114 @@ class ReadinessTests(ExecutionCase):
         (self.root / "docs/spec.md").write_text("changed\n")
         self.refuses("current governing inputs require reassessment", self.claim, "A")
 
+    def changed_head_commit(self) -> str:
+        """A descendant commit that changes the governing input, made elsewhere."""
+        linked = add_linked_worktree(self.root, self.scratch / "linked")
+        (linked / "docs/spec.md").write_text("changed on a descendant\n")
+        git(linked, "commit", "-qam", "change governing input")
+        return git(linked, "rev-parse", "HEAD")
+
+    def test_admission_reads_the_resolved_commit_and_rechecks_head(self) -> None:
+        from kapisch_core import _multi_task_execution as execution
+
+        changed = self.changed_head_commit()
+        original = execution._validate_governing_inputs
+
+        def move_head(*args: Any, **kwargs: Any) -> None:
+            # The commit was resolved before this call; HEAD moves to a descendant
+            # whose governing input differs while the index and worktree stay clean.
+            git(self.root, "update-ref", "HEAD", changed)
+            original(*args, **kwargs)
+
+        with mock.patch.object(
+            execution, "_validate_governing_inputs", side_effect=move_head
+        ):
+            self.refuses("workspace changed during admission", self.claim, "A")
+        self.assertFalse((self.run_dir / "tasks/A/claims/1.json").exists())
+
+    def test_a_replacement_object_cannot_substitute_a_governing_input(self) -> None:
+        changed = self.changed_head_commit()
+        head = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "replace", head, changed)
+        claim = self.claim("A")
+        self.assertEqual(claim.record["attempt_seq"], 1)
+
+    def test_admission_rechecks_the_repository_mapping(self) -> None:
+        from kapisch_core import _multi_task_execution as execution
+
+        def replace_git(*_args: Any, **_kwargs: Any) -> bool:
+            # After the last cleanliness check, the checkout stops being the
+            # repository admission validated.
+            (self.root / ".git").rename(self.root / ".git-moved")
+            return False
+
+        with mock.patch.object(
+            execution, "has_staged_changes", side_effect=replace_git
+        ):
+            self.refuses("invalid state_root/source_root mapping", self.claim, "A")
+        self.assertFalse((self.run_dir / "tasks/A/claims/1.json").exists())
+
+    def test_git_checks_disable_replacement_objects_and_lazy_fetch(self) -> None:
+        from kapisch_core._task_governing_inputs import _git_environment
+
+        legacy = _git_environment()
+        self.assertNotIn("GIT_NO_REPLACE_OBJECTS", legacy)
+        self.assertNotIn("GIT_NO_LAZY_FETCH", legacy)
+        exact = _git_environment(exact=True)
+        self.assertEqual(exact["GIT_NO_REPLACE_OBJECTS"], "1")
+        self.assertEqual(exact["GIT_NO_LAZY_FETCH"], "1")
+
     def test_unsupported_capability(self) -> None:
         self.refuses(
             "required capability not supported: read", self.claim, "A", capabilities={}
         )
+
+    def test_every_claim_needs_a_valid_local_execution_declaration(self) -> None:
+        """The kernel adds the requirement; the WorkOrder never has to name it."""
+        others = {n: c for n, c in CAPABILITIES.items() if n != LOCAL}
+        nested: Any = []
+        for _ in range(2000):  # deeper than deepcopy's recursion limit
+            nested = [nested]
+        for label, capability in (
+            ("missing", None),
+            ("non-string reason", {"status": "supported", "reason": 7}),
+            ("deeply nested reason", {"status": "supported", "reason": nested}),
+            ("unsupported", {"status": "unsupported", "reason": "adapter"}),
+            ("blank reason", {"status": "supported", "reason": "  "}),
+            ("no reason", {"status": "supported"}),
+            ("not an object", "supported"),
+        ):
+            capabilities = (
+                others if capability is None else {**others, LOCAL: capability}
+            )
+            for task_id in ("A", "W"):  # a read claim and a write claim
+                with self.subTest(label, task_id=task_id):
+                    self.refuses(
+                        f"required capability not supported: {LOCAL}",
+                        self.claim,
+                        task_id,
+                        capabilities=capabilities,
+                    )
+        for task_id in ("A", "W"):
+            self.claim(task_id, f"ws-{task_id}")
+            record = self.stored(f"tasks/{task_id}/claims/1.json").record
+            self.assertEqual(record["capabilities"][LOCAL], ADAPTER_DECLARATION)
+
+    def test_the_published_claim_keeps_the_declaration_that_was_validated(self) -> None:
+        capabilities = copy.deepcopy(CAPABILITIES)
+
+        def change_declaration(*_args: Any) -> list[str]:
+            capabilities[LOCAL]["reason"] = ""  # the caller's mapping changes mid-call
+            return []
+
+        with mock.patch(
+            "kapisch_core._multi_task_execution.workspace_changes",
+            side_effect=change_declaration,
+        ):
+            self.claim("A", capabilities=capabilities)
+        record = self.stored("tasks/A/claims/1.json").record
+        self.assertEqual(record["capabilities"][LOCAL], ADAPTER_DECLARATION)
+        self.assertTrue(self.status())
 
     def test_invalid_workspace_id(self) -> None:
         for workspace in ("../x", "", "/abs", "a b"):
@@ -218,15 +328,29 @@ class ReadinessTests(ExecutionCase):
                     workspace_id=workspace,
                 )
 
-    def test_dirty_write_workspace_but_not_kapisch_changes(self) -> None:
+    def test_dirty_workspace_but_not_kapisch_changes(self) -> None:
         (self.root / "scratch.txt").write_text("x\n")
-        self.refuses("write workspace has uncommitted changes", self.claim, "W")
+        self.refuses(DIRTY, self.claim, "W")
         (self.root / "scratch.txt").unlink()
         (self.root / "src/existing.py").write_text("changed\n")
-        self.refuses("write workspace has uncommitted changes", self.claim, "W")
-        self.assertEqual(self.claim("A", "ws-2").record["mode"], "read")
+        self.refuses(DIRTY, self.claim, "W")
         git(self.root, "checkout", "--", "src/existing.py")
         self.assertEqual(self.claim("W").record["mode"], "write")
+
+    def test_a_dirty_checkout_refuses_a_read_claim(self) -> None:
+        """Same commit means same bytes only when the checkout is clean (WS-5 j)."""
+        existing = self.root / "src/existing.py"
+        original = existing.read_text()
+        (self.root / "scratch.txt").write_text("x\n")
+        self.refuses(DIRTY, self.claim, "A")
+        (self.root / "scratch.txt").unlink()
+        existing.write_text("changed\n")
+        self.refuses(DIRTY, self.claim, "A")
+        git(self.root, "add", "src/existing.py")
+        existing.write_text(original)
+        self.refuses(DIRTY, self.claim, "A")  # staged, then restored
+        git(self.root, "reset", "-q")
+        self.assertEqual(self.claim("A").record["mode"], "read")
 
     def test_occupancy(self) -> None:
         self.claim("W", "ws-1")
@@ -316,7 +440,11 @@ class ResultTests(ExecutionCase):
     ) -> None:
         with self.assertRaisesRegex(ContractError, f"^{re.escape(message)}$"):
             self.api(
-                "record_attempt_result", task_id, report, workspace_id=workspace_id
+                "record_attempt_result",
+                task_id,
+                report,
+                workspace_id=workspace_id,
+                **self.claim_binding(task_id),
             )
         self.assertFalse((self.run_dir / "tasks" / task_id / "results").exists())
 
@@ -412,6 +540,17 @@ class WriteOutputTests(ExecutionCase):
         with self.assertRaisesRegex(ContractError, "^invalid claim record: W$"):
             self.finish("W")
         self.assertFalse((self.run_dir / "tasks/W/results/1.json").exists())
+
+    def test_a_result_replay_would_reject_is_not_published(self) -> None:
+        with mock.patch(
+            "kapisch_core._multi_task_execution.workspace_outputs",
+            return_value=([{"path": "src/nested/", "kind": "file"}], []),
+        ):
+            with self.assertRaisesRegex(ContractError, "^invalid result record: W$"):
+                self.finish("W")
+        self.assertFalse((self.run_dir / "tasks/W/results/1.json").exists())
+        self.assertEqual(self.status()["tasks"]["W"]["next_action"], "adapter_result")
+        self.assertTrue(self.finish("W"))
 
     def test_a_listed_path_that_vanishes_before_inspection_is_a_deletion(self) -> None:
         (self.src / "existing.py").write_text("replaced\n")
@@ -637,7 +776,7 @@ class StatusTests(ExecutionCase):
         self.gate_all(3, results, completion=completion)
         self.assertFalse(self.status()["completion_possible"])
         approval, applicability = self.approve("d2")
-        self.new_revision(
+        revision = self.new_revision(
             2,
             approval,
             applicability,
@@ -653,7 +792,7 @@ class StatusTests(ExecutionCase):
         completion["decision_set"].append(
             {"decision_id": "d2", "decision_digest": d2.digest}
         )
-        self.gate_all(4, results, completion=completion)
+        self.complete(4, carry_to=revision, completion=completion)
         self.assertTrue(self.status()["completion_possible"])
 
     def test_claim_succeeds_exactly_when_status_says_ready(self) -> None:

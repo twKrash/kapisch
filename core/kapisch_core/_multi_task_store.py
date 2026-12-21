@@ -7,6 +7,7 @@ no sibling. Callers hold the Run lock (``locked``) around every ``publish``.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from ._locking import _locked
 from ._task_artifacts import (
     ContractError,
     _load_with_digest,
+    _object_without_duplicate_keys,
     _required_id,
     _serialize_json,
 )
@@ -65,9 +67,28 @@ class Stored:
 
 
 @dataclass(frozen=True)
+class Attempt:
+    """One published claim and the result that ended it, if any."""
+
+    claim: Stored
+    result: Stored | None = None
+
+
+@dataclass(frozen=True)
 class TaskRecords:
-    claim: Stored | None
-    result: Stored | None
+    """A task's attempts in slot order; empty before its first claim."""
+
+    attempts: tuple[Attempt, ...] = ()
+
+    @property
+    def first_claim(self) -> Stored | None:
+        """The claim that froze the task entry."""
+        return self.attempts[0].claim if self.attempts else None
+
+    @property
+    def tip(self) -> Attempt | None:
+        """The newest attempt; open when it has no result."""
+        return self.attempts[-1] if self.attempts else None
 
 
 def require_object(value: Any) -> dict[str, Any]:
@@ -75,6 +96,35 @@ def require_object(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ContractError(NOT_AN_OBJECT)
     return value
+
+
+def owned_json(value: Any) -> dict[str, Any]:
+    """A plain-JSON copy of a public input: what is validated is what is published.
+
+    Round-tripping the canonical bytes drops subclass behavior (an overridden
+    ``__eq__``), later mutation by the caller, and non-JSON values.
+    """
+    try:
+        record = require_object(value)
+        return json.loads(
+            _serialize_json(record, SERIALIZE_FAILED),
+            object_pairs_hook=_object_without_duplicate_keys,
+        )
+    except ContractError:
+        raise
+    except Exception as exc:  # caller mapping callbacks; not process control
+        raise ContractError(SERIALIZE_FAILED) from exc
+
+
+def owned_json_outcome(
+    value: Any,
+) -> tuple[dict[str, Any] | None, ContractError | None]:
+    """Convert before taking a lock, so caller callbacks cannot reenter it; the
+    failure is raised inside, at its place in the refusal order."""
+    try:
+        return owned_json(value), None
+    except ContractError as exc:
+        return None, exc
 
 
 def locked(run: RunPaths) -> ContextManager[None]:
@@ -276,13 +326,6 @@ def load_decisions(run: RunPaths) -> list[Stored]:
     return [_load(run, f"decisions/{name}") for name in names]
 
 
-def load_single(run: RunPaths, relative: str) -> Stored | None:
-    """Load one fixed-name record such as ``outcome.json``, or ``None``."""
-    parent, _, name = relative.rpartition("/")
-    names = _list(run, parent, lambda entry, kind: kind == "file" and entry == name)
-    return _load(run, relative) if name in names else None
-
-
 def check_run_root(run: RunPaths) -> None:
     """The Run directory holds only the envelope, the Outcome and the record directories."""
     _list(
@@ -301,7 +344,10 @@ def load_outcome(run: RunPaths) -> Stored | None:
 
 
 def load_tasks(run: RunPaths) -> dict[str, TaskRecords]:
-    """Enumerate ``tasks/<task_id>/`` claims and results; crash leftovers are ignored."""
+    """Enumerate ``tasks/<task_id>/`` claims and results; crash leftovers are ignored.
+
+    Slots are contiguous from 1 in both directories and a result needs its claim.
+    """
     tasks: dict[str, TaskRecords] = {}
     for task_id in _list(
         run, "tasks", lambda name, kind: kind == "dir" and _is_id(name)
@@ -312,9 +358,14 @@ def load_tasks(run: RunPaths) -> dict[str, TaskRecords]:
             base,
             lambda name, kind: kind == "dir" and name in _TASK_SUBDIRECTORIES,
         )
-        claim = load_single(run, f"{base}/claims/1.json")
-        result = load_single(run, f"{base}/results/1.json")
-        if result is not None and claim is None:
+        claims = load_numbered(run, f"{base}/claims")
+        results = load_numbered(run, f"{base}/results")
+        if len(results) > len(claims):
             raise ContractError(f"{RESULT_WITHOUT_CLAIM}: {task_id}")
-        tasks[task_id] = TaskRecords(claim, result)
+        tasks[task_id] = TaskRecords(
+            tuple(
+                Attempt(claim, results[index] if index < len(results) else None)
+                for index, claim in enumerate(claims)
+            )
+        )
     return tasks

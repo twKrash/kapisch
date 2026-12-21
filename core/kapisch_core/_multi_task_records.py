@@ -6,6 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ._multi_task_attempts import (
+    _bound_entry,
+    _revision_index,
+    validate_attempts,
+)
 from ._multi_task_schema import DUPLICATE_TASK, task_entries, validate_workorder_shape
 from ._multi_task_store import (
     RunPaths,
@@ -34,6 +39,7 @@ from ._task_governing_inputs import (
     _validated_governing_inputs,
 )
 from ._task_roots import _validated_roots
+from ._task_supersession import _validate_supersession_graph
 
 FORMAT = "multi_task_dag_v1"
 
@@ -46,7 +52,6 @@ EXPANDED_REJECTED = "expanded Runs require the multi-task API"
 WORKORDER_IDENTITY_CHANGED = "WorkOrder identity changed between revisions"
 DECISION_REFERENCE_MISMATCH = "decision reference mismatch"
 APPLICABILITY_MISSING = "decision applicability is missing, stale, or not applicable"
-UNKNOWN_CLAIM_WORKORDER = "claim binds an unknown WorkOrder"
 CLAIMED_TASK_FROZEN = "claimed task is frozen"
 NEW_APPROVAL_REQUIRED = "revision requires a new approval decision"
 DECISION_ALREADY_BOUND = "decision is already bound by an earlier revision"
@@ -108,7 +113,7 @@ def validate_envelope(
 
 def open_run(state_root: str | Path, run_ref: str, source_root: str | Path) -> RunPaths:
     """The one root opener: validate both roots, then the Run envelope."""
-    state, source = _validated_roots(state_root, source_root)
+    state, source = _validated_roots(state_root, source_root, exact=True)
     envelope = validate_envelope(state, run_ref)
     return RunPaths(state, source, envelope["run_id"])
 
@@ -129,6 +134,8 @@ def decision_records(run: RunPaths) -> dict[str, _DecisionRecord]:
     for stored in load_decisions(run):
         _validate_decision_fields(stored.record, run.directory, stored.ref)
         records[stored.ref] = _DecisionRecord(stored.ref, stored.digest, stored.record)
+    # The one canonical graph rules, so historical replay can read the edges unchecked.
+    _validate_supersession_graph(run.state, run.directory, records)
     return records
 
 
@@ -143,15 +150,9 @@ def load_history(run: RunPaths) -> History:
         load_tasks(run),
     )
     for stored in revisions:
-        decision, applicability = _bound_records(history, stored.record)
         # No freshness check: a recorded WorkOrder is judged on its binding alone.
-        _validate_workorder_binding(
-            run.state,
-            stored.record,
-            decision.decision,
-            decision.digest,
-            applicability.record,
-        )
+        _validate_static_binding(run, history, stored.record)
+    validate_attempts(run, history.tasks, revisions)
     # Rules 1, 2 and 4 again for every stored transition, so reconstruction cannot
     # accept a history that publication would have refused.
     if revisions:
@@ -191,28 +192,31 @@ def _bound_records(
     return decision, applicability
 
 
-def _check_binding(run: RunPaths, history: History, work: dict[str, Any]) -> None:
+def _validate_static_binding(
+    run: RunPaths, history: History, work: dict[str, Any]
+) -> None:
     decision, applicability = _bound_records(history, work)
     _validated_governing_inputs(decision.decision["governing_inputs"])
     _validate_workorder_binding(
         run.state, work, decision.decision, decision.digest, applicability.record
     )
-    _validate_governing_inputs(run.source, work["governing_inputs"])
+
+
+def _check_binding(run: RunPaths, history: History, work: dict[str, Any]) -> None:
+    _validate_static_binding(run, history, work)
+    _validate_governing_inputs(run.source, work["governing_inputs"], exact=True)
 
 
 def _check_claimed_tasks_frozen(work: dict[str, Any], history: History) -> None:
     """A claimed task reappears byte-for-byte as its claim's WorkOrder had it."""
-    revisions = {stored.ref: stored.record for stored in history.revisions}
     entries = task_entries(work)
+    index = _revision_index(history.revisions)
     for task_id, records in history.tasks.items():
-        if records.claim is None or task_id not in entries:
+        if records.first_claim is None or task_id not in entries:
             continue
-        claim_ref = records.claim.record.get("workorder_ref")
-        claimed_work = revisions.get(claim_ref) if isinstance(claim_ref, str) else None
-        if claimed_work is None:
-            raise ContractError(UNKNOWN_CLAIM_WORKORDER)
-        claimed = task_entries(claimed_work).get(task_id)
-        if claimed is None or _canonical(claimed) != _canonical(entries[task_id]):
+        # The first claim froze the entry; load_history proved its WorkOrder exists.
+        _, claimed = _bound_entry(index, records.first_claim.record)
+        if _canonical(claimed) != _canonical(entries[task_id]):
             raise ContractError(f"{CLAIMED_TASK_FROZEN}: {task_id}")
 
 
@@ -282,15 +286,12 @@ def _claimed_entries(
     tasks: dict[str, TaskRecords],
 ) -> dict[str, tuple[int, bytes]]:
     """Each claimed task's bound revision number and its canonical entry there.
-    A malformed or unknown claim is skipped: status judges it."""
+    The first claim freezes the entry; every claim was validated against a revision."""
     index = {stored.ref: number for number, stored in enumerate(revisions)}
     claimed: dict[str, tuple[int, bytes]] = {}
     for task_id, records in tasks.items():
-        ref = (
-            None if records.claim is None else records.claim.record.get("workorder_ref")
-        )
-        start = index.get(ref) if isinstance(ref, str) else None
-        if start is not None and task_id in entries[start]:
+        if records.first_claim is not None:
+            start = index[records.first_claim.record["workorder_ref"]]
             claimed[task_id] = (start, _canonical(entries[start][task_id]))
     return claimed
 

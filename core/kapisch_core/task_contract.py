@@ -13,6 +13,7 @@ from ._multi_task_records import (
     is_expanded_run,
     validate_expanded_run,
 )
+from ._protocol_formats import is_capability_supported
 from ._task_artifacts import (
     _RUN_ID,
     ContractError,
@@ -331,13 +332,7 @@ def _validate_capabilities(
     if not isinstance(capabilities, dict):
         raise ContractError("invalid adapter capabilities")
     for name in work["required_capabilities"]:
-        capability = capabilities.get(name)
-        if (
-            not isinstance(capability, dict)
-            or capability.get("status") != "supported"
-            or not isinstance(capability.get("reason"), str)
-            or not capability["reason"].strip()
-        ):
+        if not is_capability_supported(capabilities.get(name)):
             raise ContractError(f"required capability not supported: {name}")
 
 

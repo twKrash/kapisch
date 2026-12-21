@@ -199,7 +199,7 @@ class BindingTests(FailClosedCase):
             1, [gate_task("A", "eligible", result), gate_task("B", "pending")]
         )
         (self.run_dir / "tasks/A/results/1.json").unlink()
-        self.refuses("invalid gate record", self.status)
+        self.refuses("invalid aggregation report record", self.status)
 
     def test_a_workorder_the_decision_does_not_authorize(self) -> None:
         self.rewrite("workorders/1.json", subject="something else")
@@ -255,7 +255,7 @@ class StagedAndLayoutTests(FailClosedCase):
         target.write_text(original + "changed\n")
         git(self.root, "add", str(target))
         target.write_text(original)
-        self.refuses("write workspace has uncommitted changes", self.claim, "W")
+        self.refuses("workspace has uncommitted changes", self.claim, "W")
         self.assertFalse((self.run_dir / "tasks/W/claims/1.json").exists())
 
     def test_a_non_string_attempt_status_is_a_contract_error(self) -> None:

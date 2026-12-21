@@ -73,6 +73,10 @@ Install Ruff, then run `scripts/install-hooks.sh` to enable the pre-commit forma
 Ruff checks and formats maintained Python files under `core/`, `plugins/kapisch/`,
 `scripts/`, `tests/`, and `tooling/`.
 
+The Pi `code-gates` pre-commit check needs LCOV coverage for the core tests. Run
+`scripts/run-code-gates.sh` with Python files staged; it needs `uv` and `code-gates`, and builds a
+coverage venv under `target/`.
+
 ## Documentation
 
 - [Plugin guide](plugins/kapisch/README.md)

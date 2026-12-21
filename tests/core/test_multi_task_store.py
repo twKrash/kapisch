@@ -142,15 +142,45 @@ class StoreTests(RepoTestCase):
         (self.run_dir / "tasks/t1/claims" / SCRATCH).write_text("x")
         tasks = load_tasks(self.paths)
         self.assertEqual(list(tasks), ["t1"])
-        self.assertEqual((tasks["t1"].claim, tasks["t1"].result), (None, None))
+        self.assertEqual(tasks["t1"].attempts, ())
         self.publish("tasks/t1/claims/1.json", {"c": 1})
-        self.assertEqual(load_tasks(self.paths)["t1"].claim.record, {"c": 1})
+        self.assertEqual(load_tasks(self.paths)["t1"].first_claim.record, {"c": 1})
         (self.run_dir / "tasks/t1/notes.txt").write_text("stray")
         with self.assertRaisesRegex(ContractError, "unexpected entry"):
             load_tasks(self.paths)
         (self.run_dir / "tasks/t1/notes.txt").unlink()
-        (self.run_dir / "tasks/t1/claims/2.json").write_text("{}")
+
+    def test_attempts_pair_contiguous_claims_with_their_results(self) -> None:
+        self.publish("tasks/t1/claims/1.json", {"c": 1})
+        self.publish("tasks/t1/results/1.json", {"r": 1})
+        self.publish("tasks/t1/claims/2.json", {"c": 2})
+        attempts = load_tasks(self.paths)["t1"].attempts
+        self.assertEqual(
+            [(a.claim.record, a.result and a.result.record) for a in attempts],
+            [({"c": 1}, {"r": 1}), ({"c": 2}, None)],
+        )
+        tasks = load_tasks(self.paths)["t1"]
+        self.assertEqual(tasks.tip, attempts[1])
+        self.assertEqual(tasks.first_claim, attempts[0].claim)
+
+    def test_attempt_slots_must_be_contiguous_and_canonical(self) -> None:
+        self.publish("tasks/t1/claims/1.json", {"c": 1})
+        claims = self.run_dir / "tasks/t1/claims"
+        (claims / "3.json").write_text("{}")
+        with self.assertRaisesRegex(ContractError, "^record slots are not contiguous"):
+            load_tasks(self.paths)
+        (claims / "3.json").unlink()
+        (claims / "01.json").write_text("{}")
         with self.assertRaisesRegex(ContractError, "unexpected entry"):
+            load_tasks(self.paths)
+
+    def test_a_result_beyond_the_claims_is_refused(self) -> None:
+        self.publish("tasks/t1/claims/1.json", {"c": 1})
+        self.publish("tasks/t1/results/1.json", {"r": 1})
+        self.publish("tasks/t1/results/2.json", {"r": 2})
+        with self.assertRaisesRegex(
+            ContractError, "^result exists without a claim: t1$"
+        ):
             load_tasks(self.paths)
 
     def test_only_id_named_directories_and_known_subdirectories_are_accepted(
