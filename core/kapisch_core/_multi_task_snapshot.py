@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import groupby
+from operator import itemgetter
+from pathlib import PurePosixPath
 from typing import Any
 
 from ._multi_task_attempt_view import (
     REPORT_FIELDS,
     check_entry_shape,
     check_report_entry,
+    reported_count,
     valid_text_list,
     valid_trigger_shape,
 )
-from ._multi_task_attempts import INVALID_CLAIM
+from ._multi_task_attempts import INVALID_CLAIM, claimed_workorder
 from ._multi_task_carry_forward import check_claim_edges, check_entry
 from ._multi_task_records import History, load_history
 from ._multi_task_schema import task_entries, valid_gate_issue
@@ -103,6 +108,7 @@ def _check_claim_gates(
 ) -> None:
     """Resolve each claim's own gate and replay any assessments it consumed."""
     by_binding = {(gate.ref, gate.digest): gate for gate in gates}
+    bindings: list[tuple[str, int, int]] = []
     for task_id, records in history.tasks.items():
         previous = None
         for attempt in records.attempts:
@@ -112,14 +118,38 @@ def _check_claim_gates(
             report = _judged_report(gate, reports, history) if gate else None
             if bound != (None, None) and (gate is None or report is None):
                 raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+            claim_work = claimed_workorder(history.revisions, attempt.claim)
             if gate is not None:
                 assert report is not None
                 _check_gate_record(gate, report, history)
+                report_work = _report_target(report.record, history)[1]
+                if slot_number(report_work) > slot_number(claim_work):
+                    raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+            if _established_supersedes_claim(history, claim_work, gate, gates):
+                raise ContractError(f"{INVALID_CLAIM}: {task_id}")
             try:
                 check_claim_edges(history, attempt.claim, previous, gate, report)
             except ContractError as exc:
                 raise ContractError(f"{INVALID_CLAIM}: {task_id}") from exc
+            gate_slot = 0 if gate is None else slot_number(gate)
+            bindings.append((task_id, slot_number(claim_work), gate_slot))
             previous = attempt
+    _check_cross_task_gate_order(bindings)
+
+
+def _check_cross_task_gate_order(bindings: list[tuple[str, int, int]]) -> None:
+    """A claim at a later WorkOrder cannot bind an older gate than an earlier one did.
+
+    The earlier claim proves its gate existed while its WorkOrder was still the head,
+    so before the later WorkOrder. Claims at one WorkOrder have no persisted order.
+    """
+    floor = 0
+    for _, group in groupby(sorted(bindings, key=itemgetter(1)), key=itemgetter(1)):
+        claims = list(group)
+        for task_id, _, gate_slot in claims:
+            if gate_slot < floor:
+                raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+        floor = max(floor, *(gate_slot for _, _, gate_slot in claims))
 
 
 def _report_header(report: Stored) -> dict[str, Any]:
@@ -179,15 +209,30 @@ def _report_target(
     return index, work, tasks
 
 
+def _claim_gate_slot(claim: dict[str, Any]) -> int | None:
+    ref = claim["gate_ref"]
+    return None if ref is None else int(PurePosixPath(ref).stem)
+
+
 def _report_rules(report: Stored, history: History) -> None:
     """Validate a persisted report against the attempts and WorkOrder it describes."""
     record = _report_header(report)
-    _, work, tasks = _report_target(record, history)
+    index, work, tasks = _report_target(record, history)
     in_head = set(task_entries(work.record))
+    target_slot = index + 1
+    report_slot = slot_number(report)
     for entry in tasks:
         task_id = entry["task_id"]
         records = history.tasks.get(task_id, TaskRecords())
         check_report_entry(entry, records, task_id in in_head)
+        count = reported_count(entry)
+        for attempt in records.attempts[:count]:
+            claim_work = claimed_workorder(history.revisions, attempt.claim)
+            if slot_number(claim_work) > target_slot:
+                raise ContractError(INVALID_REPORT)
+            gate_slot = _claim_gate_slot(attempt.claim.record)
+            if gate_slot is not None and gate_slot >= report_slot:
+                raise ContractError(INVALID_REPORT)
 
 
 def _validate_report(report: Stored, history: History) -> None:
@@ -201,8 +246,59 @@ def require_report_attempts(report: Stored, history: History) -> None:
     _validate_report(report, history)
 
 
-def _check_latest_report(report: Stored, history: History) -> None:
-    _validate_report(report, history)
+def _supersession_edges(history: History) -> dict[str, list[str]]:
+    """Decision id to the ids it supersedes; ``load_history`` validated the graph."""
+    return {
+        record.decision["decision_id"]: [
+            entry["decision_id"] for entry in record.decision.get("supersedes", [])
+        ]
+        for record in history.decisions.values()
+    }
+
+
+def _lineage(decision_ids: Iterable[str], edges: dict[str, list[str]]) -> set[str]:
+    """Every decision the given ones supersede, directly or transitively."""
+    found: set[str] = set()
+    pending = list(decision_ids)
+    while pending:
+        for target in edges.get(pending.pop(), ()):
+            if target not in found:
+                found.add(target)
+                pending.append(target)
+    return found
+
+
+def _completion_decisions(gate: Stored, history: History) -> list[str]:
+    """Decision ids of an earlier gate's completion, refused if it is not valid."""
+    completion = gate.record.get("completion")
+    if completion is None:
+        return []
+    known = {(r.decision["decision_id"], r.digest) for r in history.decisions.values()}
+    if not valid_completion_shape(completion) or any(
+        (item["decision_id"], item["decision_digest"]) not in known
+        for item in completion["decision_set"]
+    ):
+        raise ContractError(INVALID_GATE)
+    return [item["decision_id"] for item in completion["decision_set"]]
+
+
+def _established_supersedes_claim(
+    history: History,
+    claim_work: Stored,
+    gate: Stored | None,
+    gates: list[Stored],
+) -> bool:
+    """Whether a decision established before the claim supersedes the claim's own."""
+    established = {
+        revision.record["decision_id"]
+        for revision in history.revisions[: slot_number(claim_work)]
+    }
+    through = 0 if gate is None else slot_number(gate)
+    for other in gates:
+        if slot_number(other) <= through:
+            established.update(_completion_decisions(other, history))
+    superseded = _lineage(established, _supersession_edges(history))
+    return claim_work.record["decision_id"] in superseded
 
 
 def _judged_report(
@@ -300,15 +396,34 @@ def _check_gate_record(gate: Stored, report: Stored, history: History) -> None:
             ):
                 raise ContractError(INVALID_GATE)
             check_entry(entry, report, history)
+        if "completion" in gate.record:
+            _check_completion_history(gate.record["completion"], report, history)
     except ContractError as exc:
         raise ContractError(INVALID_GATE) from exc
 
 
-def _check_latest_gate(gate: Stored, reports: list[Stored], history: History) -> None:
-    report = _judged_report(gate, reports, history)
-    if report is None:
+def _check_completion_history(
+    completion: dict[str, Any], report: Stored, history: History
+) -> None:
+    """Historical completions name real decisions, including dependencies and lineage."""
+    edges = _supersession_edges(history)
+    digests = {r.decision["decision_id"]: r.digest for r in history.decisions.values()}
+    given = {
+        (i["decision_id"], i["decision_digest"]) for i in completion["decision_set"]
+    }
+    for decision_id, digest in given:
+        if digests.get(decision_id) != digest:
+            raise ContractError(INVALID_GATE)
+        # Each named decision's direct targets in the set make the closure transitive.
+        if any((target, digests[target]) not in given for target in edges[decision_id]):
+            raise ContractError(INVALID_GATE)
+    target_index = _report_target(report.record, history)[0]
+    required = {
+        (revision.record["decision_id"], revision.record["decision_digest"])
+        for revision in history.revisions[: target_index + 1]
+    }
+    if not required <= given:
         raise ContractError(INVALID_GATE)
-    _check_gate_record(gate, report, history)
 
 
 def load_snapshot(run: RunPaths) -> Snapshot:
@@ -318,9 +433,28 @@ def load_snapshot(run: RunPaths) -> Snapshot:
     gates = load_gates(run)
     _check_claim_gates(history, reports, gates)
     if reports:
-        _check_latest_report(reports[-1], history)
-    if gates:
-        _check_latest_gate(gates[-1], reports, history)
+        _validate_report(reports[-1], history)
+    established: set[tuple[str, str]] = set()
+    for gate in gates:
+        report = _judged_report(gate, reports, history)
+        if report is None:
+            raise ContractError(INVALID_GATE)
+        _check_gate_record(gate, report, history)
+        completion = gate.record.get("completion")
+        if isinstance(completion, dict):
+            given = {
+                (item["decision_id"], item["decision_digest"])
+                for item in completion["decision_set"]
+            }
+            if not established <= given:
+                raise ContractError(INVALID_GATE)
+            established |= given
+    targets = []
+    for report in reports:
+        _validate_report(report, history)
+        targets.append(_report_target(report.record, history)[0])
+    if targets != sorted(targets):
+        raise ContractError(INVALID_REPORT)
     return Snapshot(run, history, reports, gates, is_closed(run))
 
 

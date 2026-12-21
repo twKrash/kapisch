@@ -34,7 +34,7 @@ def _git_code(root: Path, failure: str, *args: str) -> tuple[int, bytes]:
         done = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
-            env=_git_environment(),
+            env=_git_environment(exact=True),
         )
     except OSError as exc:
         raise ContractError(failure) from exc
@@ -100,7 +100,10 @@ def workspace_changes(source: Path, base_commit: str) -> list[tuple[str, str]]:
         _path(path): "deletion" if status == b"D" else "file"
         for status, path in zip(fields[::2], fields[1::2], strict=True)
     }
-    changes.update({_path(path): "file" for path in untracked.split(b"\0")[:-1]})
+    # Git lists an untracked nested repository as ``dir/``; the persisted path has no slash.
+    changes.update(
+        {_path(path.removesuffix(b"/")): "file" for path in untracked.split(b"\0")[:-1]}
+    )
     return [(kind, path) for path, kind in sorted(changes.items())]
 
 
@@ -127,7 +130,8 @@ def _inspect(path: str) -> tuple[str, str | None]:
     """Classify ``path`` without following a symlink; hash a regular file."""
     try:
         mode = os.lstat(path).st_mode
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
+        # A parent that became a file leaves the old child absent, not unreadable.
         return "missing", None
     if stat.S_ISLNK(mode):
         return "symlink", None

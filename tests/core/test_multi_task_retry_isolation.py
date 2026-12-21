@@ -110,18 +110,21 @@ class DependencyIssueIsolationTests(RetryIsolationBase):
             [{"description": "direct", "affected_task_ids": [PREDECESSOR]}]
         )
         self.assert_blocked(DEPENDENT, f"{ISSUE_PREFIX}{PREDECESSOR}")
+        self.assert_cold_boundary()
 
     def test_transitive_dependency_issue_blocks_retry(self) -> None:
         self.publish_issue_gate(
             [{"description": "transitive", "affected_task_ids": [ROOT]}]
         )
         self.assert_blocked(DEPENDENT, f"{ISSUE_PREFIX}{ROOT}")
+        self.assert_cold_boundary()
 
     def test_task_local_issue_blocks_retry(self) -> None:
         self.publish_issue_gate(
             [{"description": "task-local", "affected_task_ids": [DEPENDENT]}]
         )
         self.assert_blocked(DEPENDENT, f"{ISSUE_PREFIX}{DEPENDENT}")
+        self.assert_cold_boundary()
 
     def test_unrelated_issue_leaves_retry_admissible(self) -> None:
         self.publish_issue_gate(
@@ -130,16 +133,19 @@ class DependencyIssueIsolationTests(RetryIsolationBase):
         self.assertEqual(self.view(DEPENDENT), RETRYABLE)
         self.assert_blocked(OTHER, f"{ISSUE_PREFIX}{OTHER}")
         self.assert_admitted(DEPENDENT)
+        self.assert_cold_boundary()
 
     def test_run_wide_issue_blocks_retry(self) -> None:
         self.publish_issue_gate([{"description": "run-wide", "run_wide": True}])
         self.assert_blocked(DEPENDENT, RUN_WIDE_ISSUE)
         self.assert_blocked(OTHER, RUN_WIDE_ISSUE)
+        self.assert_cold_boundary()
 
     def test_predecessor_eligibility_withdrawal_blocks_retry(self) -> None:
         self.publish_issue_gate([], dependency="ineligible")
         self.assert_blocked(DEPENDENT, PREDECESSOR_NOT_ELIGIBLE)
         self.assertEqual(self.view(OTHER), RETRYABLE)
+        self.assert_cold_boundary()
 
     def test_independent_branch_progresses_while_dependent_is_blocked(self) -> None:
         self.publish_issue_gate(
@@ -150,10 +156,12 @@ class DependencyIssueIsolationTests(RetryIsolationBase):
         self.finish(OTHER, "succeeded")
         self.assertEqual(self.view(OTHER), SUCCESS_NOT_RETRYABLE)
         self.assert_blocked(DEPENDENT, f"{ISSUE_PREFIX}{PREDECESSOR}")
+        self.assert_cold_boundary()
 
     def test_retry_of_successful_predecessor_is_refused(self) -> None:
         self.assertEqual(self.view(PREDECESSOR), SUCCESS_NOT_RETRYABLE)
         self.refuses(f"attempt is not retryable: {PREDECESSOR}", PREDECESSOR)
+        self.assert_cold_boundary()
 
 
 if __name__ == "__main__":

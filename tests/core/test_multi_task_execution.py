@@ -259,9 +259,12 @@ class ReadinessTests(ExecutionCase):
     def test_git_checks_disable_replacement_objects_and_lazy_fetch(self) -> None:
         from kapisch_core._task_governing_inputs import _git_environment
 
-        env = _git_environment()
-        self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
-        self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
+        legacy = _git_environment()
+        self.assertNotIn("GIT_NO_REPLACE_OBJECTS", legacy)
+        self.assertNotIn("GIT_NO_LAZY_FETCH", legacy)
+        exact = _git_environment(exact=True)
+        self.assertEqual(exact["GIT_NO_REPLACE_OBJECTS"], "1")
+        self.assertEqual(exact["GIT_NO_LAZY_FETCH"], "1")
 
     def test_unsupported_capability(self) -> None:
         self.refuses(
@@ -537,6 +540,17 @@ class WriteOutputTests(ExecutionCase):
         with self.assertRaisesRegex(ContractError, "^invalid claim record: W$"):
             self.finish("W")
         self.assertFalse((self.run_dir / "tasks/W/results/1.json").exists())
+
+    def test_a_result_replay_would_reject_is_not_published(self) -> None:
+        with mock.patch(
+            "kapisch_core._multi_task_execution.workspace_outputs",
+            return_value=([{"path": "src/nested/", "kind": "file"}], []),
+        ):
+            with self.assertRaisesRegex(ContractError, "^invalid result record: W$"):
+                self.finish("W")
+        self.assertFalse((self.run_dir / "tasks/W/results/1.json").exists())
+        self.assertEqual(self.status()["tasks"]["W"]["next_action"], "adapter_result")
+        self.assertTrue(self.finish("W"))
 
     def test_a_listed_path_that_vanishes_before_inspection_is_a_deletion(self) -> None:
         (self.src / "existing.py").write_text("replaced\n")

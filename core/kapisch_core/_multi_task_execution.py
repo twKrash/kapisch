@@ -10,10 +10,13 @@ from . import _multi_task_attempts, _multi_task_carry_forward, _multi_task_statu
 from ._multi_task_attempts import (
     MAX_ATTEMPTS,
     RETRYABLE_STATUSES,
+    WORKSPACE_OCCUPIED,
     claimed_task,
     inputs_compatible,
     new_attempt_id,
+    require_valid_result,
     valid_report,
+    workspace_conflicts,
 )
 from ._multi_task_carry_forward import checkpoint_current
 from ._multi_task_outputs import (
@@ -40,7 +43,6 @@ from ._task_governing_inputs import _git, _validate_governing_inputs
 from ._task_roots import _validated_roots
 from .task_contract import _validate_capabilities
 
-WORKSPACE_OCCUPIED = "workspace is occupied by an open claim"
 DIRTY_WORKSPACE = "workspace has uncommitted changes"
 NO_CLAIM = "task has no claim"
 WORKSPACE_MISMATCH = "workspace_id does not match the claim"
@@ -61,10 +63,11 @@ def _check_occupancy(
     for records in tasks.values():
         tip = records.tip
         open_claim = tip.claim if tip and tip.result is None else None
-        if (
-            open_claim is not None
-            and open_claim.record["workspace_id"] == workspace_id
-            and "write" in (mode, open_claim.record["mode"])
+        if open_claim is not None and workspace_conflicts(
+            workspace_id,
+            mode,
+            open_claim.record["workspace_id"],
+            open_claim.record["mode"],
         ):
             raise ContractError(WORKSPACE_OCCUPIED)
 
@@ -131,12 +134,14 @@ def _preflight(
     """The live checks of a claim; returns the checkout's commit, its Git baseline."""
     head = snap.head
     assert head is not None  # readiness refuses a task without a head WorkOrder
-    base_commit = _git(run.source, "rev-parse", "--verify", "HEAD^{commit}")
+    base_commit = _git(run.source, "rev-parse", "--verify", "HEAD^{commit}", exact=True)
     if prior is not None and base_commit != prior.claim.record["base_commit"]:
         raise ContractError(
             f"{_multi_task_attempts.BASELINE_CHANGED}: {task['task_id']}"
         )
-    _validate_governing_inputs(run.source, head.record["governing_inputs"], base_commit)
+    _validate_governing_inputs(
+        run.source, head.record["governing_inputs"], base_commit, exact=True
+    )
     _validate_capabilities(
         {
             "required_capabilities": [
@@ -163,8 +168,8 @@ def _preflight(
 
 def _confirm_checkout(run: Any, base_commit: str) -> None:
     """Repository identity and HEAD are still what admission resolved, before publish."""
-    _validated_roots(run.state, run.source)
-    head = _git(run.source, "rev-parse", "--verify", "HEAD^{commit}")
+    _validated_roots(run.state, run.source, exact=True)
+    head = _git(run.source, "rev-parse", "--verify", "HEAD^{commit}", exact=True)
     if head != base_commit:
         raise ContractError(ADMISSION_CHANGED)
 
@@ -366,6 +371,7 @@ def record_attempt_result(
         evidence, violations = collect_evidence(
             run.state / claim.record["output_ref"], claim.record["output_ref"]
         )
+        entry = claimed_task(snap.history.revisions, claim)
         result: dict[str, Any] = {
             "run_id": run.run_id,
             "task_id": task_id,
@@ -379,10 +385,10 @@ def record_attempt_result(
         if claim.record["mode"] == "write":
             base_commit = claim.record["base_commit"]
             require_ancestor(run.source, base_commit)
-            targets = claimed_task(snap.history.revisions, claim)["write_targets"]
             result["outputs"], bad_outputs = workspace_outputs(
-                run.source, base_commit, targets
+                run.source, base_commit, entry["write_targets"]
             )
             violations = bad_outputs + violations
         result["scope_violations"] = violations
+        require_valid_result(claim, result, task_id, slot, entry)
         return publish(run, f"tasks/{task_id}/results/{slot}.json", result)

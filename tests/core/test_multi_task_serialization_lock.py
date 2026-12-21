@@ -34,10 +34,40 @@ class Reentrant(dict):
         return super().items()
 
 
+class Finalizing(dict):
+    def __del__(self):
+        multi_task.multi_task_status(root, run_ref, source_root=root)
+        called.append("finalized")
+
+
 if operation == "gate":
     multi_task.record_gate(root, run_ref, Reentrant(payload), source_root=root)
 elif operation == "report":
     multi_task.record_aggregation(
+        root, run_ref, Reentrant(payload), source_root=root
+    )
+elif operation == "decision":
+    multi_task.publish_multi_task_decision(
+        root, run_ref, Reentrant(payload), source_root=root
+    )
+elif operation == "decision-finalizer":
+    multi_task.publish_multi_task_decision(
+        root, run_ref, Finalizing(payload), source_root=root
+    )
+elif operation == "applicability-finalizer":
+    multi_task.publish_multi_task_applicability(
+        root, run_ref, Finalizing(payload), source_root=root
+    )
+elif operation == "workorder-finalizer":
+    multi_task.publish_workorder_revision(
+        root, run_ref, Finalizing(payload), source_root=root
+    )
+elif operation == "applicability":
+    multi_task.publish_multi_task_applicability(
+        root, run_ref, Reentrant(payload), source_root=root
+    )
+elif operation == "workorder":
+    multi_task.publish_workorder_revision(
         root, run_ref, Reentrant(payload), source_root=root
     )
 else:
@@ -70,7 +100,7 @@ class SerializationLockTests(MultiTaskCase):
             if path.is_file()
         }
 
-    def runs_without_blocking(self, operation: str, payload: dict[str, Any]) -> None:
+    def run_operation(self, operation: str, payload: dict[str, Any]) -> list[str]:
         path = self.scratch / f"{operation}.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
         package_root = str(Path(str(multi_task.__file__)).resolve().parent.parent)
@@ -94,7 +124,10 @@ class SerializationLockTests(MultiTaskCase):
             },
         )
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout), ["called"])
+        return json.loads(done.stdout)
+
+    def runs_without_blocking(self, operation: str, payload: dict[str, Any]) -> None:
+        self.assertEqual(self.run_operation(operation, payload), ["called"])
 
     def test_gate_serialization_can_read_status(self) -> None:
         gate = {
@@ -111,6 +144,56 @@ class SerializationLockTests(MultiTaskCase):
         self.runs_without_blocking("report", {**self.report.record, "sequence": 2})
         self.assertEqual(self.stored("aggregations/2.json").record["sequence"], 2)
 
+    def test_authority_serialization_can_read_status(self) -> None:
+        for operation, relative in (
+            ("decision", "decisions/d1.json"),
+            ("applicability", "applicability/1.json"),
+            ("workorder", "workorders/1.json"),
+        ):
+            with self.subTest(operation=operation):
+                self.runs_without_blocking(operation, self.stored(relative).record)
+
+    def test_authority_finalizers_run_after_lock_release(self) -> None:
+        for operation, relative in (
+            ("decision-finalizer", "decisions/d1.json"),
+            ("applicability-finalizer", "applicability/1.json"),
+            ("workorder-finalizer", "workorders/1.json"),
+        ):
+            with self.subTest(operation=operation):
+                self.assertEqual(
+                    self.run_operation(operation, self.stored(relative).record),
+                    ["finalized"],
+                )
+
+    def test_authority_mutation_after_conversion_is_not_published(self) -> None:
+        class Mutating(dict):
+            def items(self) -> Any:
+                items = list(super().items())
+
+                def iterator():
+                    yield from items
+                    self["injected"] = 1
+
+                return iterator()
+
+        self.api(
+            "publish_multi_task_decision",
+            Mutating(self.decision_record("d2")),
+        )
+        decision = self.stored("decisions/d2.json")
+        self.assertNotIn("injected", decision.record)
+        self.api(
+            "publish_multi_task_applicability",
+            Mutating(self.applicability_record(decision)),
+        )
+        applicability = self.stored("applicability/2.json")
+        self.assertNotIn("injected", applicability.record)
+        self.api(
+            "publish_workorder_revision",
+            Mutating(self.revision_record(2, decision, applicability, [task("A")])),
+        )
+        self.assertNotIn("injected", self.stored("workorders/2.json").record)
+
     def test_raising_callbacks_keep_refusal_order(self) -> None:
         class Raising(dict):
             def items(self):
@@ -123,6 +206,16 @@ class SerializationLockTests(MultiTaskCase):
             "issues": [],
         }
         result = {"status": "failed", "worker_invoked": True, "reason": "fixture"}
+        payloads = {
+            "record_aggregation": self.report.record,
+            "record_gate": gate,
+            "record_attempt_result": result,
+            "publish_multi_task_decision": self.stored("decisions/d1.json").record,
+            "publish_multi_task_applicability": self.stored(
+                "applicability/1.json"
+            ).record,
+            "publish_workorder_revision": self.stored("workorders/1.json").record,
+        }
         calls = (
             (
                 "record_aggregation",
@@ -140,29 +233,35 @@ class SerializationLockTests(MultiTaskCase):
                     claim_digest="y",
                 ),
             ),
+            (
+                "publish_multi_task_decision",
+                lambda r: self.api("publish_multi_task_decision", Raising(r)),
+            ),
+            (
+                "publish_multi_task_applicability",
+                lambda r: self.api("publish_multi_task_applicability", Raising(r)),
+            ),
+            (
+                "publish_workorder_revision",
+                lambda r: self.api("publish_workorder_revision", Raising(r)),
+            ),
         )
         for name, call in calls:
-            payload = result if name == "record_attempt_result" else gate
-            if name == "record_aggregation":
-                payload = self.report.record
             with self.subTest(name=name, state="open"):
                 before = self.files()
                 with self.assertRaisesRegex(
                     ContractError, "^could not serialize record$"
                 ):
-                    call(dict(payload))
+                    call(dict(payloads[name]))
                 self.assertEqual(self.files(), before)
         write_json(self.run_dir / "outcome.json", {})
         for name, call in calls:
-            payload = result if name == "record_attempt_result" else gate
-            if name == "record_aggregation":
-                payload = self.report.record
             with self.subTest(name=name, state="closed"):
                 before = self.files()
                 with self.assertRaisesRegex(
                     ContractError, "^Run is closed by an Outcome$"
                 ):
-                    call(dict(payload))
+                    call(dict(payloads[name]))
                 self.assertEqual(self.files(), before)
 
     def test_conversion_failures_keep_refusal_order(self) -> None:
@@ -186,6 +285,16 @@ class SerializationLockTests(MultiTaskCase):
             "issues": [],
         }
         result = {"status": "failed", "worker_invoked": True, "reason": "fixture"}
+        payloads = {
+            "record_aggregation": self.report.record,
+            "record_gate": gate,
+            "record_attempt_result": result,
+            "publish_multi_task_decision": self.stored("decisions/d1.json").record,
+            "publish_multi_task_applicability": self.stored(
+                "applicability/1.json"
+            ).record,
+            "publish_workorder_revision": self.stored("workorders/1.json").record,
+        }
 
         def calls(make: Any) -> tuple[tuple[str, Any], ...]:
             return (
@@ -203,6 +312,27 @@ class SerializationLockTests(MultiTaskCase):
                         workspace_id="ws-1",
                         claim_ref="x",
                         claim_digest="y",
+                    ),
+                ),
+                (
+                    "publish_multi_task_decision",
+                    lambda: self.api(
+                        "publish_multi_task_decision",
+                        make(payloads["publish_multi_task_decision"]),
+                    ),
+                ),
+                (
+                    "publish_multi_task_applicability",
+                    lambda: self.api(
+                        "publish_multi_task_applicability",
+                        make(payloads["publish_multi_task_applicability"]),
+                    ),
+                ),
+                (
+                    "publish_workorder_revision",
+                    lambda: self.api(
+                        "publish_workorder_revision",
+                        make(payloads["publish_workorder_revision"]),
                     ),
                 ),
             )

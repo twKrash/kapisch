@@ -12,6 +12,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from kapisch_core import task_contract
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import gate_task, task
 from test_multi_task_retry import RetryBase
@@ -134,6 +135,39 @@ class RetryScenarioTests(RetryBase):
         if not both:
             return [a, gate_task("B", "pending")]
         return [a, gate_task("B", "eligible", self.stored("tasks/B/results/1.json"))]
+
+
+class OneNodeRetryTests(RetryBase):
+    """E14: single-task retry via a one-node expanded Run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start([task("A")])
+
+    def test_one_node_retry_completes_through_the_public_expanded_api(self) -> None:
+        self.claim("A")
+        self.finish("A", "failed")
+        retry = self.retry()
+        self.assertEqual(retry.record["attempt_seq"], 2)
+        self.finish("A", "succeeded")
+        self.complete(1)
+        outcome = self.api("publish_multi_task_outcome")
+        self.assert_cold_boundary(outcome)
+        self.assertEqual([item["task_id"] for item in outcome.record["tasks"]], ["A"])
+        self.assertEqual(outcome.record["tasks"][0]["disposition"], "accepted")
+
+    def test_legacy_dispatch_still_rejects_a_one_node_expanded_run(self) -> None:
+        with self.assertRaisesRegex(
+            ContractError, "^expanded Runs require the multi-task API$"
+        ):
+            task_contract.validate_dispatch(
+                self.root,
+                self.run_ref,
+                source_root=self.root,
+                capabilities={},
+                canonical_implementer_available=False,
+            )
+        self.assert_cold_boundary()
 
 
 if __name__ == "__main__":

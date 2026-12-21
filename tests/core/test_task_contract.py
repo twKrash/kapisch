@@ -3905,6 +3905,30 @@ def test_ws4_legacy_entry_points_reject_expanded_runs(tmp_path):
             call()
 
 
+def test_ws5_legacy_validation_keeps_replacement_object_behavior(tmp_path):
+    fixture(tmp_path)
+    linked = _add_linked_worktree(tmp_path, tmp_path / "replacement")
+    changed = linked / "docs/spec.md"
+    changed.write_text("replaced requirements\n")
+    subprocess.run(["git", "-C", str(linked), "add", "docs/spec.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(linked), "commit", "-qm", "replacement"], check=True
+    )
+    replacement = subprocess.check_output(
+        ["git", "-C", str(linked), "rev-parse", "HEAD"], text=True
+    ).strip()
+    head = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "replace", head, replacement], check=True
+    )
+    with _raises(
+        ContractError, match="^current governing inputs require reassessment$"
+    ):
+        validate_run(tmp_path, RUN_REF)
+
+
 def test_legacy_run_record_must_be_a_readable_regular_file(tmp_path):
     fixture(tmp_path)
     expected = validate_run(tmp_path, RUN_REF)

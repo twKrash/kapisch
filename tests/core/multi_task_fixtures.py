@@ -302,6 +302,23 @@ class MultiTaskCase(RepoTestCase):
             return exc.stderr
         self.fail(f"fresh expression did not fail: {expression}")
 
+    def assert_cold_boundary(self, outcome: Any = None) -> None:
+        """A fresh process agrees with this one: closed with ``outcome``, else open."""
+        status = self.status()
+        self.assertEqual(self.fresh_status(), status)
+        self.assertEqual(status["closed"], outcome is not None)
+        if outcome is not None:
+            self.assertEqual(self.fresh_validate_outcome(), outcome.record)
+        else:
+            stderr = self.fresh_failure(
+                "task_contract.validate_outcome(root, run_ref, source_root=root,"
+                " capabilities={})"
+            )
+            self.assertEqual(
+                stderr.strip().splitlines()[-1],
+                "kapisch_core._task_artifacts.ContractError: Run has no Outcome",
+            )
+
     def stored(self, relative: str) -> Any:
         """Ref, digest and record of a file under the Run, read from disk."""
         path = self.run_dir / relative

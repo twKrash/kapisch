@@ -44,6 +44,11 @@ class LinkedWriteTests(RetryCase, RecoveryBase):
         ignore.write_text(ignore.read_text() + "extra\n")
         git(self.root, "add", ".gitignore")  # tracked and staged
         self.finish("W", "failed")
+        failed = self.stored("tasks/W/results/1.json")
+        self.assertIn(
+            {"path": "scratch.txt", "reason": "output is outside the write targets"},
+            failed.record["scope_violations"],
+        )
         primary = self.primary()
 
         self.refuses(DIRTY, "W", workspace_id="ws-2")  # the original is dirty
@@ -61,8 +66,13 @@ class LinkedWriteTests(RetryCase, RecoveryBase):
         )
         self.assertEqual(claim.record["attempt_seq"], 2)
         self.assertEqual(self.stored("tasks/W/claims/2.json").digest, claim.digest)
+        self.assertEqual(self.stored("tasks/W/results/1.json").digest, failed.digest)
+        self.assertEqual(
+            self.stored("tasks/W/results/1.json").record["scope_violations"],
+            failed.record["scope_violations"],
+        )
         self.assertEqual(self.primary(), primary)  # failed partial work intact
-        self.assertEqual(self.fresh_status(), self.status())
+        self.assert_cold_boundary()
 
 
 class ExhaustionTests(RetryCase, RecoveryBase):
@@ -77,6 +87,28 @@ class ExhaustionTests(RetryCase, RecoveryBase):
         self.revise([task("A"), *OTHERS], number=3)
         self.expect("A", False, "exhausted", "remove_task")
         self.refuses("attempt limit exceeded: A")
+        self.assert_cold_boundary()
+
+    def test_removal_unblocks_the_run_and_closes_with_an_exhausted_task_removed(
+        self,
+    ) -> None:
+        self.fail_again()
+        self.fail_again()
+        self.expect("A", False, "exhausted", "remove_task")
+        self.revise(OTHERS)
+        self.expect("A", False, "removed")
+        for task_id in ("B", "W"):
+            self.claim(task_id, f"ws-{task_id}")
+            self.finish(task_id, workspace_id=f"ws-{task_id}")
+        self.complete(1)
+        outcome = self.api("publish_multi_task_outcome")
+        dispositions = {
+            item["task_id"]: item["disposition"] for item in outcome.record["tasks"]
+        }
+        self.assertEqual(
+            dispositions, {"A": "removed", "B": "accepted", "W": "accepted"}
+        )
+        self.assert_cold_boundary(outcome)
 
 
 class UnresolvedRemovedClaimTests(RetryCase, RecoveryBase):
@@ -103,7 +135,69 @@ class UnresolvedRemovedClaimTests(RetryCase, RecoveryBase):
         outcome = self.api("publish_multi_task_outcome")
         dispositions = {t["task_id"]: t["disposition"] for t in outcome.record["tasks"]}
         self.assertEqual(dispositions["A"], "removed")
-        self.assertEqual(self.fresh_validate_outcome(), outcome.record)
+        self.assert_cold_boundary(outcome)
+
+
+class InitialOpenRemovedClaimTests(RecoveryBase):
+    """E23: removal of a task with an open initial claim and a later revision."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start(
+            [
+                write_task("A", ["allowed.txt"]),
+                task("B"),
+                write_task("W", ["out.txt"]),
+            ]
+        )
+
+    def test_initial_claim_occupancy_and_closure_refusal_survive_removal(self) -> None:
+        claim = self.claim("A", "ws-1")
+        self.revise(OTHERS, number=2)
+        self.revise(
+            [
+                task("B", scope_reason="unrelated revision"),
+                write_task("W", ["out.txt"]),
+            ],
+            number=3,
+        )
+        self.assertEqual(self.view("A"), (False, "open_claim", "adapter_result"))
+        head = self.stored("workorders/3.json")
+        before = self.files()
+        with self.assertRaisesRegex(
+            ContractError, "^task is not in the head WorkOrder$"
+        ):
+            self.api(
+                "retry_task",
+                "A",
+                workspace_id="ws-1",
+                capabilities=CAPABILITIES,
+                expected_workorder_ref=head.ref,
+                expected_workorder_digest=head.digest,
+                expected_result_ref="tasks/A/results/1.json",
+                expected_result_digest="0" * 64,
+            )
+        self.assertEqual(self.files(), before)
+        for task_id in ("B", "W"):
+            with self.subTest(task_id=task_id):
+                with self.assertRaisesRegex(ContractError, f"^{OCCUPIED}$"):
+                    self.claim(task_id, "ws-1")
+        self.complete(1)
+        with self.assertRaisesRegex(ContractError, f"^{NO_RESULT}$"):
+            self.api("publish_multi_task_outcome")
+        self.finish("A", "failed", workspace_id="ws-1")
+        self.assertEqual(self.view("A"), (False, "removed", None))
+        self.assertEqual(self.stored("tasks/A/claims/1.json").digest, claim.digest)
+        for task_id in ("B", "W"):
+            self.claim(task_id, f"ws-{task_id}")
+            self.finish(task_id, workspace_id=f"ws-{task_id}")
+        self.complete(2)
+        outcome = self.api("publish_multi_task_outcome")
+        dispositions = {
+            item["task_id"]: item["disposition"] for item in outcome.record["tasks"]
+        }
+        self.assertEqual(dispositions["A"], "removed")
+        self.assert_cold_boundary(outcome)
 
 
 class RevisionAndRetryOrderTests(RetryCase, RecoveryBase):
@@ -125,7 +219,7 @@ class RevisionAndRetryOrderTests(RetryCase, RecoveryBase):
         self.assertEqual(claim.record["workorder_ref"], old.ref)
         self.expect("A", False, "open_claim", "adapter_result")
         self.finish("A", "succeeded")
-        self.assertEqual(self.fresh_status(), self.status())
+        self.assert_cold_boundary()
 
     def test_revision_then_retry_refuses_a_stale_head_and_a_missing_assessment(
         self,
@@ -135,6 +229,7 @@ class RevisionAndRetryOrderTests(RetryCase, RecoveryBase):
         self.refuses(STALE_HEAD, **stale)
         self.refuses(UNASSESSED)
         self.assertFalse((self.run_dir / "tasks/A/claims/2.json").exists())
+        self.assert_cold_boundary()
 
     def test_concurrent_revision_and_retry_leave_one_consistent_history(self) -> None:
         decision, applicability = self.approve("d2")
@@ -177,7 +272,7 @@ class RevisionAndRetryOrderTests(RetryCase, RecoveryBase):
             )
         else:  # the revision ran first: the retry saw a stale head
             self.assertEqual(str(outcomes["retry"]), STALE_HEAD)
-        self.assertEqual(self.fresh_status(), self.status())
+        self.assert_cold_boundary()
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ BASELINE_CHANGED = "retry changes the base commit"
 INPUTS_CHANGED = "retry changes a governing input"
 BINDING_MOVED_BACK = "retry binds an earlier WorkOrder or gate"
 DUPLICATE_ATTEMPT = "attempt identity is not unique in the Run"
+WORKSPACE_OCCUPIED = "workspace is occupied by an open claim"
 
 _CLAIM_FIELDS = frozenset(
     {
@@ -172,15 +173,23 @@ def valid_report(record: dict[str, Any]) -> bool:
 
 
 def _valid_evidence(value: Any, output_ref: str) -> bool:
-    return isinstance(value, list) and all(
-        isinstance(item, dict)
-        and set(item) == {"ref", "sha256"}
-        and type(item["ref"]) is str
-        and _REF.fullmatch(item["ref"]) is not None
-        and item["ref"].startswith(output_ref)
-        and is_sha256_digest(item["sha256"])
-        for item in value
-    )
+    if not isinstance(value, list):
+        return False
+    seen: set[str] = set()
+    for item in value:
+        if not (
+            isinstance(item, dict)
+            and set(item) == {"ref", "sha256"}
+            and type(item["ref"]) is str
+            and _REF.fullmatch(item["ref"]) is not None
+            and item["ref"].startswith(output_ref)
+            and is_sha256_digest(item["sha256"])
+        ):
+            return False
+        if item["ref"] in seen:
+            return False
+        seen.add(item["ref"])
+    return True
 
 
 def _valid_violations(value: Any) -> bool:
@@ -198,15 +207,24 @@ def _valid_violations(value: Any) -> bool:
 def _valid_outputs(value: Any) -> bool:
     if not isinstance(value, list):
         return False
+    previous: str | None = None
     for item in value:
         if not isinstance(item, dict):
             return False
         path, kind = item.get("path"), item.get("kind")
         if type(path) is not str:
             return False
-        parts = path.split("/")
-        if "." in parts or ".." in parts:
+        try:
+            path.encode("utf-8")
+        except UnicodeEncodeError:
             return False
+        parts = path.split("/")
+        if "\x00" in path or any(part in ("", ".", "..") for part in parts):
+            return False
+        # Strictly ascending also excludes a duplicate path.
+        if previous is not None and path <= previous:
+            return False
+        previous = path
         if kind == "deletion":
             if set(item) != {"path", "kind"}:
                 return False
@@ -266,6 +284,21 @@ def _valid_result(
     )
 
 
+def require_valid_result(
+    claim: Stored,
+    record: dict[str, Any],
+    task_id: str,
+    slot: int,
+    task_entry: dict[str, Any],
+) -> None:
+    """Refuse a result replay would reject: producer and replay share one validator.
+
+    Only ``record`` is read, so the not yet published result needs no ref or digest.
+    """
+    if not _valid_result(claim, Stored("", "", record), task_id, slot, task_entry):
+        raise ContractError(f"{INVALID_RESULT}: {task_id}")
+
+
 def _revision_index(revisions: list[Stored]) -> _Index:
     return {(stored.ref, stored.digest): stored for stored in revisions}
 
@@ -302,7 +335,10 @@ def _check_claim(
     if not _valid_claim(run, task_id, slot, record):
         raise ContractError(f"{INVALID_CLAIM}: {task_id}")
     work, entry = _bound_entry(index, record)
-    if entry["repository_access"]["mode"] != record["mode"]:
+    if (
+        entry["repository_access"]["mode"] != record["mode"]
+        or entry["scope_result"] != "in_scope"
+    ):
         raise ContractError(f"{INVALID_CLAIM}: {task_id}")
     if not all(
         is_capability_supported(record["capabilities"].get(name))
@@ -380,14 +416,41 @@ def inputs_compatible(
     return True
 
 
+def workspace_conflicts(
+    workspace_id: str,
+    mode: str,
+    other_workspace_id: str,
+    other_mode: str,
+) -> bool:
+    """Whether a claim and another open claim conflict on one workspace."""
+    return workspace_id == other_workspace_id and "write" in (mode, other_mode)
+
+
 def validate_attempts(
     run: RunPaths, tasks: dict[str, TaskRecords], revisions: list[Stored]
 ) -> None:
     """Fail closed unless every task's attempts form a valid chain.
 
-    Attempt identities are unique across the whole Run, not only within one task.
+    Attempt identities are unique across the whole Run, not only within one task;
+    open workspace tips obey the same exclusivity rule as live admission.
     """
     index = _revision_index(revisions)
     seen: set[str] = set()
     for task_id, records in tasks.items():
         _check_chain(run, task_id, records.attempts, index, seen)
+    open_claims: list[Stored] = []
+    for records in tasks.values():
+        tip = records.tip
+        if tip is not None and tip.result is None:
+            open_claims.append(tip.claim)
+    for position, claim in enumerate(open_claims):
+        record = claim.record
+        for other in open_claims[:position]:
+            other_record = other.record
+            if workspace_conflicts(
+                record["workspace_id"],
+                record["mode"],
+                other_record["workspace_id"],
+                other_record["mode"],
+            ):
+                raise ContractError(WORKSPACE_OCCUPIED)

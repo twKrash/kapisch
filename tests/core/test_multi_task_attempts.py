@@ -15,13 +15,15 @@ import unittest
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
-from kapisch_core import task_contract
+from kapisch_core import _multi_task_snapshot, task_contract
 from kapisch_core._multi_task_attempts import (
     MAX_ATTEMPTS,
     new_attempt_id,
     validate_attempts,
 )
+from kapisch_core._multi_task_records import decision_records
 from kapisch_core._multi_task_snapshot import _check_claim_gates
 from kapisch_core._multi_task_store import RunPaths, load_numbered, load_tasks
 from kapisch_core.task_contract import ContractError
@@ -387,6 +389,7 @@ class SnapshotGateTests(ChainCase):
         return SimpleNamespace(
             tasks=load_tasks(self.paths),
             revisions=load_numbered(self.paths, "workorders"),
+            decisions=decision_records(self.paths),
         )
 
     def check(self, history: SimpleNamespace, *gates: Any) -> None:
@@ -397,6 +400,16 @@ class SnapshotGateTests(ChainCase):
     def test_a_valid_pair_of_bindings_passes(self) -> None:
         self.gated("A", 2, 2)
         self.check(self.validated(), self.gate)
+
+    def test_a_claim_without_a_gate_is_still_checked_for_supersession(self) -> None:
+        self.attempt("A", 1, "succeeded")
+        history = self.validated()
+        self.check(history)
+        with mock.patch.object(
+            _multi_task_snapshot, "_established_supersedes_claim", return_value=True
+        ):
+            with self.assertRaisesRegex(ContractError, "^invalid claim record: A$"):
+                self.check(history)
 
     def test_a_corrupt_historical_binding_fails_even_with_a_valid_tip(self) -> None:
         for label, claim in (

@@ -11,13 +11,17 @@ import unittest
 from dataclasses import dataclass
 from typing import Any
 
+from kapisch_core import multi_task
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import (
     CAPABILITIES,
+    add_linked_worktree,
     gate_task,
     git,
+    init_repo,
     task,
     write_json,
+    write_task,
 )
 from test_multi_task_recovery import RecoveryBase
 from test_multi_task_retry import RetryBase, RetryCase
@@ -50,19 +54,19 @@ class PortableAdapterFixture:
                 "worker_invoked": False,
                 "reason": "cancelled before launch",
             }
+        if not observation.terminal_evidence:
+            return None
         if observation.stop_intent:
             return {
                 "status": "cancelled",
                 "worker_invoked": True,
-                "reason": "operator stop intent",
+                "reason": "confirmed operator stop",
             }
-        if observation.terminal_evidence:
-            return {
-                "status": "interrupted",
-                "worker_invoked": True,
-                "reason": "supported interruption",
-            }
-        return None
+        return {
+            "status": "interrupted",
+            "worker_invoked": True,
+            "reason": "supported interruption",
+        }
 
 
 class CrashAndLostResponseTests(RetryCase, RecoveryBase):
@@ -84,9 +88,9 @@ class CrashAndLostResponseTests(RetryCase, RecoveryBase):
             self.finish(task_id, workspace_id=f"ws-{task_id}")
         self.complete(1)
         outcome = self.api("publish_multi_task_outcome")
-        self.assertEqual(self.fresh_validate_outcome(), outcome.record)
         self.assertTrue((self.run_dir / "tasks/A/claims/2.json").exists())
         self.assertNotEqual(self.files(), before)
+        self.assert_cold_boundary(outcome)
 
     def test_a_lost_retry_response_is_discovered_not_regenerated(self) -> None:
         claim = self.retry()
@@ -99,7 +103,7 @@ class CrashAndLostResponseTests(RetryCase, RecoveryBase):
         self.assertEqual(self.files(), before)
         self.assertFalse((self.run_dir / "tasks/A/claims/3.json").exists())
         self.finish("A", "succeeded")
-        self.assertEqual(self.fresh_status(), self.status())
+        self.assert_cold_boundary()
 
 
 class CheckpointEdgeTests(RetryCase, RecoveryBase):
@@ -112,7 +116,7 @@ class CheckpointEdgeTests(RetryCase, RecoveryBase):
         git(self.root, "add", "docs/spec.md")
         spec.write_bytes(original)  # worktree matches, the index does not
         self.refuses(REASSESS)
-        self.assertEqual(self.fresh_status(), self.status())
+        self.assert_cold_boundary()
 
     def test_a_missing_governing_object_fails_closed(self) -> None:
         blob = git(self.root, "rev-parse", "HEAD:docs/spec.md")
@@ -121,6 +125,14 @@ class CheckpointEdgeTests(RetryCase, RecoveryBase):
         object_path.unlink()
         self.refuses(MISSING_OBJECT)
         self.assertFalse((self.run_dir / "tasks/A/claims/2.json").exists())
+        self.assert_cold_boundary()
+
+    def test_a_divergent_commit_is_refused(self) -> None:
+        tree = git(self.root, "rev-parse", "HEAD^{tree}")
+        divergent = git(self.root, "commit-tree", tree, "-m", "divergent")
+        git(self.root, "update-ref", "HEAD", divergent)
+        self.refuses("retry changes the base commit: A")
+        self.assert_cold_boundary()
 
     def test_an_outdated_checkpoint_target_needs_a_new_assessment(self) -> None:
         head1 = self.stored("workorders/1.json")
@@ -142,6 +154,59 @@ class CheckpointEdgeTests(RetryCase, RecoveryBase):
         self.revise([task("A"), task("B"), task("W")])
         self.expect("A", False, "assessment", "publish_report_and_gate")
         self.refuses(UNASSESSED)
+        self.assert_cold_boundary()
+
+
+class CheckpointCheckoutTests(RetryBase):
+    """E5: supplied removed/foreign checkouts and a removed original checkout."""
+
+    def retry_from(self, source: Any) -> Any:
+        return multi_task.retry_task(
+            self.root,
+            self.run_ref,
+            "A",
+            source_root=source,
+            workspace_id="ws-2",
+            capabilities=CAPABILITIES,
+            **self.expected(),
+        )
+
+    def test_a_removed_or_foreign_supplied_checkout_is_refused(self) -> None:
+        self.start([task("A")])
+        self.claim("A")
+        self.finish("A", "failed")
+        removed = add_linked_worktree(self.root, self.scratch / "removed")
+        git(self.root, "worktree", "remove", "--force", str(removed))
+        foreign = init_repo(self.scratch / "foreign")
+        before = self.files()
+        for label, source in (("removed", removed), ("foreign", foreign)):
+            with self.subTest(checkout=label):
+                with self.assertRaisesRegex(
+                    ContractError, "^invalid state_root/source_root mapping$"
+                ):
+                    self.retry_from(source)
+                self.assertEqual(self.files(), before)
+        self.assert_cold_boundary()
+
+    def test_a_removed_original_worktree_with_a_surviving_checkout_is_allowed(
+        self,
+    ) -> None:
+        self.start([task("A")])
+        original = add_linked_worktree(self.root, self.scratch / "original")
+        multi_task.claim_task(
+            self.root,
+            self.run_ref,
+            "A",
+            source_root=original,
+            workspace_id="ws-1",
+            capabilities=CAPABILITIES,
+        )
+        self.finish("A", "failed")
+        git(self.root, "worktree", "remove", "--force", str(original))
+        surviving = add_linked_worktree(self.root, self.scratch / "surviving")
+        claim = self.retry_from(surviving)
+        self.assertEqual(claim.record["attempt_seq"], 2)
+        self.assert_cold_boundary()
 
 
 class ClosedRestartTests(RetryBase):
@@ -234,6 +299,7 @@ class TransitionTests(RetryBase):
             self.d1.record["workorder_ref"],
         )
         self.assertEqual(self.finish("D1").record["status"], "succeeded")
+        self.assert_cold_boundary()
 
     def test_gate_withdrawal_keeps_the_claimed_dependent_and_refuses_a_new_one(
         self,
@@ -253,7 +319,7 @@ class TransitionTests(RetryBase):
             self.d1.record["gate_ref"],
         )
         self.assertEqual(self.finish("D1").record["status"], "succeeded")
-        self.assertEqual(self.fresh_status(), self.status())
+        self.assert_cold_boundary()
 
 
 class AdapterFactTests(RecoveryBase):
@@ -274,6 +340,10 @@ class AdapterFactTests(RecoveryBase):
             return None
         return self.finish("A", **report)
 
+    def cold(self) -> dict[str, Any]:
+        self.assert_cold_boundary()
+        return self.status()
+
     def test_ordinary_interruption_is_recorded_as_interrupted(self) -> None:
         self.claim("A")
         self.adapter_result(
@@ -285,13 +355,12 @@ class AdapterFactTests(RecoveryBase):
         self.assertEqual(self.view("A"), (True, None, "retry_task"))
         claim = self.retry()
         self.assertEqual(claim.record["attempt_seq"], 2)
+        self.cold()
 
-    def test_operator_stop_then_disappearance_is_cancelled_never_interrupted(
-        self,
-    ) -> None:
+    def test_confirmed_operator_stop_is_cancelled(self) -> None:
         self.claim("A")
         self.adapter_result(
-            AdapterObservation(launched=True, stop_intent=True, terminal_evidence=False)
+            AdapterObservation(launched=True, stop_intent=True, terminal_evidence=True)
         )
         persisted = self.stored("tasks/A/results/1.json").record
         self.assertEqual(persisted["status"], "cancelled")
@@ -299,6 +368,29 @@ class AdapterFactTests(RecoveryBase):
         self.assertTrue(persisted["worker_invoked"])
         self.assertEqual(self.view("A"), (False, "cancelled", "replace_task"))
         self.refuses("attempt is not retryable: A")
+        self.cold()
+
+    def test_cancelled_attempt_continues_through_a_new_task_id_under_new_approval(
+        self,
+    ) -> None:
+        self.claim("A")
+        self.adapter_result(
+            AdapterObservation(launched=True, stop_intent=True, terminal_evidence=True)
+        )
+        self.assertEqual(self.view("A"), (False, "cancelled", "replace_task"))
+        self.refuses("attempt is not retryable: A")
+        decision, applicability = self.approve("d2")
+        self.new_revision(2, decision, applicability, [task("B")])
+        self.assertEqual(self.view("A"), (False, "removed", None))
+        self.claim("B")
+        self.finish("B")
+        self.complete(1)
+        outcome = self.api("publish_multi_task_outcome")
+        dispositions = {
+            item["task_id"]: item["disposition"] for item in outcome.record["tasks"]
+        }
+        self.assertEqual(dispositions, {"A": "removed", "B": "accepted"})
+        self.assert_cold_boundary(outcome)
 
     def test_cancellation_without_launch_on_retry_is_not_retryable(self) -> None:
         self.claim("A")
@@ -315,6 +407,7 @@ class AdapterFactTests(RecoveryBase):
         self.assertFalse(persisted.record["worker_invoked"])
         self.assertEqual(self.view("A"), (False, "cancelled", "replace_task"))
         self.refuses("attempt is not retryable: A")
+        self.cold()
 
     def test_unresolved_vanished_worker_leaves_claim_open(self) -> None:
         claim = self.claim("A")
@@ -341,6 +434,7 @@ class AdapterFactTests(RecoveryBase):
             )
         self.assertEqual(self.files(), before)
         self.assertEqual(self.stored("tasks/A/claims/1.json").digest, claim.digest)
+        self.cold()
 
     def test_a_retry_does_not_publish_another_decision(self) -> None:
         self.claim("A")
@@ -353,6 +447,84 @@ class AdapterFactTests(RecoveryBase):
             sorted(path.name for path in (self.run_dir / "decisions").glob("*.json")),
             decisions,
         )
+        self.cold()
+
+
+class AdapterScopeViolationTests(RecoveryBase):
+    """E20: scope violations stay on a failed attempt and cold reconstruction."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start([write_task("W", ["allowed.txt"])])
+
+    def test_failed_attempt_keeps_scope_violations_across_retry_and_restart(
+        self,
+    ) -> None:
+        self.claim("W", "ws-1")
+        (self.root / "outside.txt").write_text("x\n")
+        failed = self.finish("W", "failed", workspace_id="ws-1")
+        self.assertIn(
+            {"path": "outside.txt", "reason": "output is outside the write targets"},
+            failed.record["scope_violations"],
+        )
+        failed_stored = self.stored("tasks/W/results/1.json")
+        status = self.status()
+        self.assertEqual(self.fresh_status(), status)
+        (self.root / "outside.txt").unlink()
+        self.retry("W", workspace_id="ws-1")
+        self.assertEqual(
+            self.stored("tasks/W/results/1.json").digest, failed_stored.digest
+        )
+        self.assertEqual(
+            self.stored("tasks/W/results/1.json").record["scope_violations"],
+            failed.record["scope_violations"],
+        )
+        self.assert_cold_boundary()
+
+
+class UnresolvedStopAdmissionTests(RecoveryBase):
+    """E20: unresolved operator stop leaves the claim open and workspace occupied."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start(
+            [
+                write_task("A", ["allowed.txt"]),
+                task("B"),
+                write_task("W", ["out.txt"]),
+            ]
+        )
+
+    def test_unresolved_operator_stop_keeps_claim_occupancy_and_refuses_retry(
+        self,
+    ) -> None:
+        claim = self.claim("A", "ws-1")
+        report = PortableAdapterFixture.classify(
+            AdapterObservation(launched=True, stop_intent=True, terminal_evidence=False)
+        )
+        self.assertIsNone(report)
+        self.assertFalse((self.run_dir / "tasks/A/results/1.json").exists())
+        self.assertEqual(self.view("A"), (False, "open_claim", "adapter_result"))
+        head = self.stored("workorders/1.json")
+        before = self.files()
+        with self.assertRaisesRegex(ContractError, "^claim has no result: A$"):
+            self.api(
+                "retry_task",
+                "A",
+                workspace_id="ws-1",
+                capabilities=CAPABILITIES,
+                expected_workorder_ref=head.ref,
+                expected_workorder_digest=head.digest,
+                expected_result_ref="tasks/A/results/1.json",
+                expected_result_digest="0" * 64,
+            )
+        self.assertEqual(self.files(), before)
+        for task_id in ("B", "W"):
+            with self.subTest(task_id=task_id):
+                with self.assertRaisesRegex(ContractError, f"^{OCCUPIED}$"):
+                    self.claim(task_id, "ws-1")
+        self.assertEqual(self.stored("tasks/A/claims/1.json").digest, claim.digest)
+        self.assert_cold_boundary()
 
 
 if __name__ == "__main__":
