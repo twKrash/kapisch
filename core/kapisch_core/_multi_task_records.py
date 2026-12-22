@@ -21,6 +21,7 @@ from ._multi_task_store import (
     load_decisions,
     load_numbered,
     load_tasks,
+    locked,
     slot_number,
 )
 from ._task_artifacts import (
@@ -166,11 +167,16 @@ def load_history(run: RunPaths) -> History:
 def validate_expanded_run(
     state_root: Path, source_root: Path, run_ref: str, envelope: dict[str, Any]
 ) -> dict[str, Any]:
-    """The validated envelope and the head WorkOrder (``None`` before revision 1)."""
+    """The validated envelope and the head WorkOrder (``None`` before revision 1).
+
+    The history is one generation, read under the Run lock. That also takes the
+    repository lock, so the caller must not hold the lock of any Run in this root.
+    """
     validate_envelope(state_root, run_ref, envelope)
     run = RunPaths(state_root, source_root, envelope["run_id"])
-    check_run_root(run)
-    revisions = load_history(run).revisions
+    with locked(run):
+        check_run_root(run)
+        revisions = load_history(run).revisions
     return {"run": envelope, "workorder": revisions[-1].record if revisions else None}
 
 
