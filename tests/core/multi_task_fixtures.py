@@ -422,9 +422,9 @@ class MultiTaskCase(RepoTestCase):
             for path in sorted((self.run_dir / "decisions").glob("*.json"))
         ]
 
-    def finish_all(self) -> int:
-        """Claim and finish every ready task, gating each round; the last gate number."""
-        number = 0
+    def finish_all(self, number: int = 0) -> int:
+        """Claim and finish every ready task, gating each round after gate ``number``;
+        the last gate number."""
         while ready := self.status()["ready"]:
             for task_id in ready:
                 self.claim(task_id, f"ws-{task_id}")
@@ -449,9 +449,9 @@ class MultiTaskCase(RepoTestCase):
             number, self._accepting_gate_tasks(carry_to), **gate_fields
         )
 
-    def close_run(self) -> Any:
+    def close_run(self, number: int = 0) -> Any:
         """Drive every head task to an accepted result, complete and close the Run."""
-        self.complete(self.finish_all() + 1)
+        self.complete(self.finish_all(number) + 1)
         return self.api("publish_multi_task_outcome")
 
     def _accepting_gate_tasks(self, carry_to: Any = None) -> list[dict[str, Any]]:

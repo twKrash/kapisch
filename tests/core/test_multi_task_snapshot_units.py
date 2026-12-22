@@ -12,9 +12,9 @@ from kapisch_core._multi_task_attempts import (
     _valid_result,
     _valid_workspace_id,
 )
-from kapisch_core._multi_task_snapshot import (
-    _established_supersedes_claim,
+from kapisch_core._multi_task_supersession import (
     _lineage,
+    _superseded_at_claim,
 )
 from kapisch_core.task_contract import ContractError
 
@@ -81,12 +81,14 @@ class EstablishedSupersessionTests(unittest.TestCase):
         bound: SimpleNamespace | None,
         gates: list[SimpleNamespace],
         records: tuple[SimpleNamespace, ...] = (),
+        released: tuple[str, ...] = (),
     ) -> bool:
         history = SimpleNamespace(
             decisions={r.ref: r for r in records or (self.d1, self.d2, self.d3)},
             revisions=revisions,
         )
-        return _established_supersedes_claim(history, claim, bound, gates)
+        superseded = _superseded_at_claim(history, claim, bound, gates, released)
+        return claim.record["decision_id"] in superseded
 
     def test_a_completion_through_the_claims_gate_establishes_a_superseder(
         self,
@@ -140,6 +142,12 @@ class EstablishedSupersessionTests(unittest.TestCase):
             with self.subTest(label):
                 with self.assertRaisesRegex(ContractError, "^invalid gate record$"):
                     self.check([rev], rev, bound, [earlier, bound])
+
+    def test_a_decision_an_earlier_claim_released_with_is_established(self) -> None:
+        rev = revision(1, "d1")
+        self.assertFalse(self.check([rev], rev, None, []))
+        self.assertTrue(self.check([rev], rev, None, [], released=("d2",)))
+        self.assertTrue(self.check([rev], rev, None, [], released=("d3",)))
 
     def test_a_gate_without_a_completion_establishes_nothing(self) -> None:
         rev = revision(1, "d1")

@@ -8,18 +8,24 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import _multi_task_effects
 from ._multi_task_attempt_view import attempt_entry
 from ._multi_task_carry_forward import reuse_current
+from ._multi_task_effects import releases, reported_effects
 from ._multi_task_schema import issue_lineage
 from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks
-from ._multi_task_store import CLOSED, Stored, TaskRecords, slot_number
+from ._multi_task_store import CLOSED, Attempt, Stored, TaskRecords, slot_number
 from ._task_artifacts import ContractError
-from ._task_supersession import _validate_decision_eligibility
+from ._task_supersession import (
+    _validate_decision_eligibility,
+    _validate_supersession_graph,
+)
 
 NOT_IN_HEAD = "task is not in the head WorkOrder"
 NOT_IN_SCOPE = "task is not in scope"
 ALREADY_CLAIMED = "task already claimed"
 PREDECESSOR_NOT_ELIGIBLE = "predecessor is not eligible"
+PREDECESSOR_UNRESOLVED = "predecessor has an unresolved remote effect"
 REUSE_NOT_ASSESSED = "predecessor result needs a current reuse assessment"
 RUN_WIDE_ISSUE = "latest gate lists a run-wide issue"
 ISSUE_AFFECTS = "latest gate lists an issue affecting"
@@ -55,6 +61,28 @@ def gate_entries(snap: Snapshot) -> dict[str, dict[str, Any]]:
     return {} if gate is None else {t["task_id"]: t for t in gate.record["tasks"]}
 
 
+def effect_releases(
+    snap: Snapshot, attempt: Attempt | None
+) -> list[dict[str, str] | None]:
+    """Per effect the attempt reports, the evidence that releases it now."""
+    if attempt is None or not reported_effects(attempt.result):
+        return []
+    decisions = snap.history.decisions
+    superseded = _validate_supersession_graph(
+        snap.run.state, snap.run.directory, decisions
+    )
+    return releases(attempt, decisions, superseded)
+
+
+def open_effects(snap: Snapshot, attempt: Attempt | None) -> list[dict[str, str]]:
+    """The reported effects nothing releases; an attempt without any is settled."""
+    found = effect_releases(snap, attempt)
+    if attempt is None or not found:
+        return []
+    effects = reported_effects(attempt.result)
+    return [effect for effect, release in zip(effects, found) if release is None]
+
+
 def _dependency_reasons(
     snap: Snapshot, dependencies: list[str], head: Stored
 ) -> list[str]:
@@ -64,6 +92,9 @@ def _dependency_reasons(
         entry = entries.get(dependency, {})
         if entry.get("eligibility") != "eligible":
             reasons.append(f"{PREDECESSOR_NOT_ELIGIBLE}: {dependency}")
+        # Its authorization can be superseded after the gate accepted the result.
+        elif open_effects(snap, snap.history.tasks[dependency].tip):
+            reasons.append(f"{PREDECESSOR_UNRESOLVED}: {dependency}")
         elif not reuse_current(entry, snap.history, head):
             reasons.append(f"{REUSE_NOT_ASSESSED}: {dependency}")
     return reasons
@@ -180,6 +211,8 @@ def _claim_failure(snap: Snapshot) -> str | None:
             return f"{CLAIM_FOR_UNPUBLISHED_TASK}: {task_id}"
         if records.tip.result is None:
             return f"{CLAIM_WITHOUT_RESULT}: {task_id}"
+        if open_effects(snap, records.tip):
+            return f"{_multi_task_effects.UNRESOLVED_EFFECT}: {task_id}"
     return None
 
 

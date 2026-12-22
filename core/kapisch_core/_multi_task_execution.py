@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import _multi_task_attempts, _multi_task_carry_forward, _multi_task_status
+from . import (
+    _multi_task_attempts,
+    _multi_task_carry_forward,
+    _multi_task_effects,
+    _multi_task_status,
+)
 from ._multi_task_attempts import (
     MAX_ATTEMPTS,
     RETRYABLE_STATUSES,
@@ -19,6 +24,7 @@ from ._multi_task_attempts import (
     workspace_conflicts,
 )
 from ._multi_task_carry_forward import checkpoint_current
+from ._multi_task_effects import _EFFECT_RELEASES, _UNCERTAIN_EFFECTS
 from ._multi_task_outputs import (
     collect_evidence,
     has_staged_changes,
@@ -106,6 +112,8 @@ def _prior_attempt(snap: Snapshot, task_id: str, expected: _Expected) -> Attempt
         raise ContractError(f"{_multi_task_status.CLAIM_WITHOUT_RESULT}: {task_id}")
     if not _names(tip.result, expected.result_ref, expected.result_digest):
         raise ContractError(EXPECTED_RESULT)
+    if _multi_task_status.open_effects(snap, tip):
+        raise ContractError(f"{_multi_task_effects.UNRESOLVED_EFFECT}: {task_id}")
     if tip.result.record["status"] not in RETRYABLE_STATUSES:
         raise ContractError(f"{_multi_task_attempts.NOT_RETRYABLE}: {task_id}")
     if len(records.attempts) >= MAX_ATTEMPTS:
@@ -210,6 +218,8 @@ def _claim_record(
     }
     if prior is not None and prior.result is not None:
         claim["retry_of"] = {"ref": prior.result.ref, "digest": prior.result.digest}
+        if bound := _multi_task_status.effect_releases(snap, prior):
+            claim[_EFFECT_RELEASES] = bound
     return claim
 
 
@@ -302,7 +312,7 @@ def retry_task(
 
 def _checked_report(report: dict[str, Any]) -> dict[str, Any]:
     """The owned report has both the exact fields and valid values."""
-    if set(report) != _REPORT_FIELDS or not valid_report(report):
+    if set(report) - {_UNCERTAIN_EFFECTS} != _REPORT_FIELDS or not valid_report(report):
         raise ContractError(INVALID_ATTEMPT_REPORT)
     return report
 
@@ -327,7 +337,9 @@ def _acknowledge(attempt: Attempt, report: dict[str, Any]) -> Stored:
     stored = attempt.result
     # The chain validator requires a result before any successor claim.
     assert stored is not None
-    if {field: stored.record[field] for field in _REPORT_FIELDS} != report:
+    # Whether effects were reported is part of the report, so absence counts too.
+    fields = (_REPORT_FIELDS | {_UNCERTAIN_EFFECTS}) & set(stored.record)
+    if {field: stored.record[field] for field in fields} != report:
         raise ContractError(RESULT_CONFLICT)
     return stored
 

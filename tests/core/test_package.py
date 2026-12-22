@@ -223,6 +223,7 @@ class PackageTests(unittest.TestCase):
         from kapisch_core import _multi_task_attempt_view as attempt_view
         from kapisch_core import _multi_task_attempts as attempts
         from kapisch_core import _multi_task_carry_forward as carry_forward
+        from kapisch_core import _multi_task_effects as effects
         from kapisch_core import _multi_task_execution as execution
         from kapisch_core import _multi_task_outputs as outputs
         from kapisch_core import _multi_task_records as records
@@ -249,6 +250,7 @@ class PackageTests(unittest.TestCase):
         modules = {
             "attempts": attempts,
             "carry_forward": carry_forward,
+            "effects": effects,
             "records": records,
             "schema": schema,
             "snapshot": snapshot,
@@ -281,6 +283,9 @@ class PackageTests(unittest.TestCase):
                 "tasks/<task_id>/claims/1.json": "claim_task",
                 "tasks/<task_id>/claims/<n>.json (n > 1)": "retry_task",
                 "tasks/<task_id>/results/<n>.json": "record_attempt_result",
+                "tasks/<task_id>/observations/<n>/<k>.json": (
+                    "record_effect_observation"
+                ),
                 "aggregations/<n>.json": "record_aggregation",
                 "gates/<n>.json": "record_gate",
                 "outcome.json": "publish_multi_task_outcome",

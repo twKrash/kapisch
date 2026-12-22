@@ -9,12 +9,15 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parents[2] / "core" / "kapisch_core"
 LAYERS = (
     "_multi_task_store",
+    "_multi_task_effects",
     "_multi_task_schema",
     "_multi_task_attempts",
     "_multi_task_records",
+    "_multi_task_observation",
     "_multi_task_authority",
     "_multi_task_attempt_view",
     "_multi_task_carry_forward",
+    "_multi_task_supersession",
     "_multi_task_snapshot",
     "_multi_task_status",
     "_multi_task_recovery",

@@ -11,6 +11,7 @@ from ._multi_task_authority import (
 )
 from ._multi_task_execution import claim_task, record_attempt_result, retry_task
 from ._multi_task_gate import record_gate
+from ._multi_task_observation import record_effect_observation
 from ._multi_task_outcome import publish_multi_task_outcome
 from ._multi_task_view import multi_task_status
 
@@ -24,6 +25,7 @@ __all__ = [
     "publish_workorder_revision",
     "record_aggregation",
     "record_attempt_result",
+    "record_effect_observation",
     "record_gate",
     "retry_task",
 ]
