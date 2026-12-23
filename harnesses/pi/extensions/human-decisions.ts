@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, readFile, readdir, realpath, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 
 type SourceKind = "direct_operator" | "operator_reported_external" | "external_artifact";
 type DecisionType = "answer" | "correction" | "approval" | "risk_acceptance" | "external_effect_authorization";
@@ -206,6 +206,8 @@ async function primaryCheckout(cwd: string): Promise<string> {
 
 // The coordinator creates the Run folder before asking; a missing or dispatched Run most likely means a wrong Run id.
 class RunNotOpenError extends Error {}
+// Expanded Runs take decisions only through the core publisher, which holds the Run lock.
+class NotSingleTaskRunError extends Error {}
 
 async function decisionDirectory(cwd: string, runId: string): Promise<string> {
   const root = await primaryCheckout(cwd);
@@ -223,7 +225,51 @@ async function decisionDirectory(cwd: string, runId: string): Promise<string> {
   return join(run, "decisions");
 }
 
+// JSON.parse keeps the last of a repeated key; the core rejects such a record. Expects text that JSON.parse accepted.
+function repeatsTopLevelKey(text: string): boolean {
+  const keys = new Set<unknown>();
+  let depth = 0;
+  let keyNext = false;
+  let stringStart: number | undefined;
+  // One short token per match: a regex for whole strings overflows on very long ones.
+  for (const { 0: token, index } of text.matchAll(/\\.|["{},[\]]/g)) {
+    if (stringStart !== undefined) {
+      if (token !== '"') continue;
+      if (keyNext) {
+        const name: unknown = JSON.parse(text.slice(stringStart, index + 1));
+        if (keys.has(name)) return true;
+        keys.add(name);
+        keyNext = false;
+      }
+      stringStart = undefined;
+    } else if (token === '"') stringStart = index;
+    else {
+      if (token !== ",") depth += "{[".includes(token) ? 1 : -1;
+      keyNext = depth === 1;
+    }
+  }
+  return false;
+}
+
+async function ensureSingleTaskRun(run: string): Promise<void> {
+  const path = join(run, "run.json");
+  const entry = await lstat(path).catch((error: { code?: string }) => {
+    // run.json is created only once the WorkOrder exists, after the first decisions.
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (entry === undefined) return;
+  if (!entry.isFile()) throw new Error("run.json is not a regular file");
+  const text = await readFile(path, "utf8");
+  const envelope: unknown = JSON.parse(text);
+  if (repeatsTopLevelKey(text)) throw new Error("run.json repeats a key");
+  // Per core/contracts/task-first.md (Routing), workorder_ref selects the format; the format marker does not.
+  const runId = basename(run);
+  if (!isRecord(envelope) || envelope.run_id !== runId || envelope.workorder_ref !== `.kapisch/runs/${runId}/workorder.json`) throw new NotSingleTaskRunError();
+}
+
 async function ensureRunOpen(directory: string): Promise<void> {
+  await ensureSingleTaskRun(dirname(directory));
   const claimed = await lstat(join(dirname(directory), "dispatch-claim.json")).then(() => true, (error: { code?: string }) => {
     if (error.code === "ENOENT") return false;
     throw error;
@@ -241,6 +287,10 @@ async function openDecisionDirectory(directory: string): Promise<void> {
 
 function notifyStorageFailure(context: Context, error: unknown, runId: string): void {
   if (!context.hasUI) return;
+  if (error instanceof NotSingleTaskRunError) {
+    context.ui.notify(`Run ${runId} is not a single-task Run, so this extension cannot record its decisions. Input was not processed. Use /kapisch-decision-dismiss to continue without a decision.`, "error");
+    return;
+  }
   context.ui.notify(error instanceof RunNotOpenError
     ? `Run ${runId} was not found or is already dispatched; the decision request may carry a wrong Run id (for example after context compaction). Input was not processed. Use /kapisch-decision-repair to regenerate the request.`
     : "HumanDecision state could not be read or safely written; input was not processed.", "error");
