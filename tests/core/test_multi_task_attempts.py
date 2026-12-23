@@ -406,7 +406,7 @@ class SnapshotGateTests(ChainCase):
         history = self.validated()
         self.check(history)
         with mock.patch.object(
-            _multi_task_snapshot, "_established_supersedes_claim", return_value=True
+            _multi_task_snapshot, "_superseded_at_claim", return_value={"d1"}
         ):
             with self.assertRaisesRegex(ContractError, "^invalid claim record: A$"):
                 self.check(history)

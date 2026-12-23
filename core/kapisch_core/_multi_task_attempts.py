@@ -11,6 +11,11 @@ import re
 import uuid
 from typing import Any
 
+from ._multi_task_effects import (
+    _EFFECT_RELEASES,
+    _UNCERTAIN_EFFECTS,
+    valid_effects,
+)
 from ._multi_task_schema import (
     _LOCAL_EXECUTION_ONLY,
     REPOSITORY_MODES,
@@ -143,10 +148,12 @@ def _valid_workspace_id(value: Any) -> bool:
 
 
 def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) -> bool:
-    # Slot 1 has no ``retry_of``; every later slot links its predecessor.
+    # Slot 1 has no ``retry_of``; every later slot links its predecessor, and binds
+    # releases when that reported effects (``validate_releases`` checks them).
     fields = _CLAIM_FIELDS if slot == 1 else _CLAIM_FIELDS | {"retry_of"}
+    optional = set() if slot == 1 else {_EFFECT_RELEASES}
     return (
-        set(claim) == fields
+        set(claim) - optional == fields
         and _claim_identity(run, task_id, slot, claim)
         and claim["mode"] in REPOSITORY_MODES
         and all(
@@ -169,6 +176,10 @@ def valid_report(record: dict[str, Any]) -> bool:
         and type(record.get("worker_invoked")) is bool
         and isinstance(reason, str)
         and bool(reason.strip())
+        and (
+            _UNCERTAIN_EFFECTS not in record
+            or valid_effects(record[_UNCERTAIN_EFFECTS])
+        )
     )
 
 
@@ -262,7 +273,7 @@ def _valid_result(
         return False
     fields = _RESULT_FIELDS_WRITE if claimed["mode"] == "write" else _RESULT_FIELDS
     if not (
-        set(record) == fields
+        set(record) - {_UNCERTAIN_EFFECTS} == fields
         and valid_report(record)
         and _valid_evidence(record.get("evidence"), claimed["output_ref"])
         and _valid_violations(record.get("scope_violations"))

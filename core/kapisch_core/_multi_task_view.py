@@ -9,17 +9,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_effects import authorization_request
 from ._multi_task_records import open_run
 from ._multi_task_recovery import recovery_view
 from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks, load_snapshot
 from ._multi_task_status import (
     completion_failure,
     gate_entries,
+    open_effects,
     persisted_status,
     readiness_reasons,
     report_is_current,
 )
-from ._multi_task_store import check_run_root, locked, slot_number
+from ._multi_task_store import TaskRecords, check_run_root, locked, slot_number
 
 
 def _task_state(snap: Snapshot, task_id: str, reasons: list[str]) -> str:
@@ -29,6 +31,17 @@ def _task_state(snap: Snapshot, task_id: str, reasons: list[str]) -> str:
     if task_id not in head_tasks(snap):
         return "not_started"
     return "blocked" if reasons else "ready"
+
+
+def _unresolved_effects(snap: Snapshot, task_id: str) -> list[dict[str, str]]:
+    """Each open effect with the exact text an authorization must carry."""
+    tip = snap.history.tasks.get(task_id, TaskRecords()).tip
+    if tip is None or tip.result is None:
+        return []
+    return [
+        {**effect, **authorization_request(tip.result, effect)}
+        for effect in open_effects(snap, tip)
+    ]
 
 
 def multi_task_status(
@@ -62,6 +75,7 @@ def _derive_status(snap: Snapshot) -> dict[str, Any]:
             else gate_entry.get("eligibility"),
             "blocking_reasons": reasons,
             **recovery_view(snap, task_id),
+            "unresolved_effects": _unresolved_effects(snap, task_id),
         }
     report, gate = snap.latest_report, snap.latest_gate
     return {

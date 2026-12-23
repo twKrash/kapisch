@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import groupby
 from operator import itemgetter
@@ -19,6 +18,7 @@ from ._multi_task_attempt_view import (
 )
 from ._multi_task_attempts import INVALID_CLAIM, claimed_workorder
 from ._multi_task_carry_forward import check_claim_edges, check_entry
+from ._multi_task_effects import release_decision_ids, releases
 from ._multi_task_records import History, load_history
 from ._multi_task_schema import task_entries, valid_gate_issue
 from ._multi_task_store import (
@@ -30,10 +30,17 @@ from ._multi_task_store import (
     load_numbered,
     slot_number,
 )
-from ._protocol_formats import is_sha256_digest
-from ._task_artifacts import ContractError, _required_id
+from ._multi_task_supersession import (
+    INVALID_GATE,
+    _decisions_at_gate,
+    _superseded_at_claim,
+    _supersession_edges,
+    _usable_at_claim,
+    valid_completion_shape,
+)
+from ._task_artifacts import ContractError
+from ._task_decisions import _DecisionRecord
 
-INVALID_GATE = "invalid gate record"
 INVALID_REPORT = "invalid aggregation report record"
 
 _GATE_REQUIRED = frozenset({"report_ref", "report_digest", "tasks", "issues"})
@@ -41,38 +48,6 @@ _TASK_REQUIRED = frozenset({"task_id", "eligibility", "reason"})
 _TASK_ACCEPTED = frozenset({"accepted_result_ref", "accepted_result_digest"})
 _TASK_OPTIONAL = frozenset({"carry_forward"})
 _ELIGIBILITIES = frozenset({"eligible", "ineligible", "pending"})
-_COMPLETION_FIELDS = frozenset({"complete", "reason", "decision_set"})
-
-
-def _valid_decision_set(value: Any) -> bool:
-    if not isinstance(value, list):
-        return False
-    ids = []
-    for item in value:
-        if not isinstance(item, dict) or set(item) != {
-            "decision_id",
-            "decision_digest",
-        }:
-            return False
-        try:
-            _required_id(item, "decision_id", "decision identity")
-        except ContractError:
-            return False
-        if not is_sha256_digest(item["decision_digest"]):
-            return False
-        ids.append(item["decision_id"])
-    return all(left < right for left, right in zip(ids, ids[1:]))
-
-
-def valid_completion_shape(completion: Any) -> bool:
-    return (
-        isinstance(completion, dict)
-        and set(completion) == _COMPLETION_FIELDS
-        and completion["complete"] is True
-        and isinstance(completion["reason"], str)
-        and bool(completion["reason"].strip())
-        and _valid_decision_set(completion["decision_set"])
-    )
 
 
 @dataclass(frozen=True)
@@ -111,6 +86,7 @@ def _check_claim_gates(
     bindings: list[tuple[str, int, int]] = []
     for task_id, records in history.tasks.items():
         previous = None
+        released: set[str] = set()
         for attempt in records.attempts:
             record = attempt.claim.record
             bound = (record["gate_ref"], record["gate_digest"])
@@ -125,7 +101,11 @@ def _check_claim_gates(
                 report_work = _report_target(report.record, history)[1]
                 if slot_number(report_work) > slot_number(claim_work):
                     raise ContractError(f"{INVALID_CLAIM}: {task_id}")
-            if _established_supersedes_claim(history, claim_work, gate, gates):
+            released |= release_decision_ids(attempt.claim)
+            superseded = _superseded_at_claim(
+                history, claim_work, gate, gates, released
+            )
+            if not _usable_at_claim(history, attempt.claim, claim_work, superseded):
                 raise ContractError(f"{INVALID_CLAIM}: {task_id}")
             try:
                 check_claim_edges(history, attempt.claim, previous, gate, report)
@@ -246,61 +226,6 @@ def require_report_attempts(report: Stored, history: History) -> None:
     _validate_report(report, history)
 
 
-def _supersession_edges(history: History) -> dict[str, list[str]]:
-    """Decision id to the ids it supersedes; ``load_history`` validated the graph."""
-    return {
-        record.decision["decision_id"]: [
-            entry["decision_id"] for entry in record.decision.get("supersedes", [])
-        ]
-        for record in history.decisions.values()
-    }
-
-
-def _lineage(decision_ids: Iterable[str], edges: dict[str, list[str]]) -> set[str]:
-    """Every decision the given ones supersede, directly or transitively."""
-    found: set[str] = set()
-    pending = list(decision_ids)
-    while pending:
-        for target in edges.get(pending.pop(), ()):
-            if target not in found:
-                found.add(target)
-                pending.append(target)
-    return found
-
-
-def _completion_decisions(gate: Stored, history: History) -> list[str]:
-    """Decision ids of an earlier gate's completion, refused if it is not valid."""
-    completion = gate.record.get("completion")
-    if completion is None:
-        return []
-    known = {(r.decision["decision_id"], r.digest) for r in history.decisions.values()}
-    if not valid_completion_shape(completion) or any(
-        (item["decision_id"], item["decision_digest"]) not in known
-        for item in completion["decision_set"]
-    ):
-        raise ContractError(INVALID_GATE)
-    return [item["decision_id"] for item in completion["decision_set"]]
-
-
-def _established_supersedes_claim(
-    history: History,
-    claim_work: Stored,
-    gate: Stored | None,
-    gates: list[Stored],
-) -> bool:
-    """Whether a decision established before the claim supersedes the claim's own."""
-    established = {
-        revision.record["decision_id"]
-        for revision in history.revisions[: slot_number(claim_work)]
-    }
-    through = 0 if gate is None else slot_number(gate)
-    for other in gates:
-        if slot_number(other) <= through:
-            established.update(_completion_decisions(other, history))
-    superseded = _lineage(established, _supersession_edges(history))
-    return claim_work.record["decision_id"] in superseded
-
-
 def _judged_report(
     gate: Stored, reports: list[Stored], history: History
 ) -> Stored | None:
@@ -321,19 +246,25 @@ def _judged_report(
 
 
 def _eligible_is_admissible(
-    entry: dict[str, Any], reported: dict[Any, Any], history: History
+    entry: dict[str, Any],
+    reported: dict[Any, Any],
+    history: History,
+    at_gate: tuple[dict[str, _DecisionRecord], set[str]],
 ) -> bool:
-    """An ``eligible`` entry cites the persisted result of a succeeded, clean task."""
+    """An ``eligible`` entry cites the persisted result of a succeeded, clean task
+    whose uncertain effects were all released."""
     records = history.tasks.get(entry["task_id"])
     tip = records.tip if records else None
     result = tip.result if tip else None
     accepted = (entry.get("accepted_result_ref"), entry.get("accepted_result_digest"))
     return (
-        result is not None
+        tip is not None
+        and result is not None
         and accepted == (result.ref, result.digest)
         and reported.get(entry["task_id"]) == "succeeded"
         and result.record["status"] == "succeeded"
         and not result.record["scope_violations"]
+        and None not in releases(tip, *at_gate)
     )
 
 
@@ -390,9 +321,10 @@ def _check_gate_record(gate: Stored, report: Stored, history: History) -> None:
     try:
         tasks = _gate_structure(gate.record, report, history)
         reported = {e["task_id"]: e["status"] for e in report.record["tasks"]}
+        at_gate = _decisions_at_gate(gate.record, history)
         for entry in tasks:
             if entry["eligibility"] == "eligible" and not _eligible_is_admissible(
-                entry, reported, history
+                entry, reported, history, at_gate
             ):
                 raise ContractError(INVALID_GATE)
             check_entry(entry, report, history)
@@ -405,7 +337,9 @@ def _check_gate_record(gate: Stored, report: Stored, history: History) -> None:
 def _check_completion_history(
     completion: dict[str, Any], report: Stored, history: History
 ) -> None:
-    """Historical completions name real decisions, including dependencies and lineage."""
+    """Historical completions name real decisions, including dependencies and lineage,
+    the approvals through the report's WorkOrder and every authorization a claim the
+    report accounts for consumed."""
     edges = _supersession_edges(history)
     digests = {r.decision["decision_id"]: r.digest for r in history.decisions.values()}
     given = {
@@ -422,7 +356,15 @@ def _check_completion_history(
         (revision.record["decision_id"], revision.record["decision_digest"])
         for revision in history.revisions[: target_index + 1]
     }
-    if not required <= given:
+    consumed = {
+        decision_id
+        for entry in report.record["tasks"]
+        for attempt in history.tasks.get(entry["task_id"], TaskRecords()).attempts[
+            : reported_count(entry)
+        ]
+        for decision_id in release_decision_ids(attempt.claim)
+    }
+    if not required <= given or not consumed <= {named for named, _ in given}:
         raise ContractError(INVALID_GATE)
 
 

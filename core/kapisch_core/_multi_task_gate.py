@@ -1,7 +1,7 @@
 """Coordinator gates (spec §4.6).
 
 The coordinator alone decides eligibility. The kernel checks shape, identity,
-coverage, digests and the three facts that make ``eligible`` admissible.
+coverage, digests and the facts that make ``eligible`` admissible.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ._multi_task_carry_forward import check_entry
+from ._multi_task_effects import UNRESOLVED_EFFECT
 from ._multi_task_records import open_run
 from ._multi_task_schema import valid_gate_issue
 from ._multi_task_snapshot import (
@@ -17,10 +18,9 @@ from ._multi_task_snapshot import (
     ever_task_ids,
     load_snapshot,
     require_report_attempts,
-    valid_completion_shape,
     valid_gate_task_shape,
 )
-from ._multi_task_status import DECISION_SET_STALE, current_decision_set
+from ._multi_task_status import DECISION_SET_STALE, current_decision_set, open_effects
 from ._multi_task_store import (
     Stored,
     open_for_write,
@@ -28,6 +28,7 @@ from ._multi_task_store import (
     publish,
     slot_number,
 )
+from ._multi_task_supersession import valid_completion_shape
 from ._task_artifacts import ContractError, _required_text
 
 INVALID_GATE_FIELDS = "invalid gate fields"
@@ -63,7 +64,8 @@ def _check_task_shape(entry: Any, known: set[str]) -> None:
 def _check_eligible(
     snap: Snapshot, entry: dict[str, Any], reported: dict[str, Any]
 ) -> None:
-    """``eligible`` needs a succeeded report entry, the persisted result, no violations."""
+    """``eligible`` needs a succeeded report entry, the persisted result, no violations
+    and no unresolved remote effect."""
     records = snap.history.tasks.get(entry["task_id"])
     tip = records.tip if records else None
     result = tip.result if tip else None
@@ -78,6 +80,8 @@ def _check_eligible(
         raise ContractError(RESULT_MISMATCH)
     if result.record["scope_violations"]:
         raise ContractError(HAS_VIOLATIONS)
+    if open_effects(snap, tip):
+        raise ContractError(f"{UNRESOLVED_EFFECT}: {entry['task_id']}")
 
 
 def _check_issue(issue: Any, known: set[str]) -> None:

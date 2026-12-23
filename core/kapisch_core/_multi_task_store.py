@@ -36,7 +36,7 @@ SERIALIZE_FAILED = "could not serialize record"
 NOT_AN_OBJECT = "record must be a JSON object"
 RESULT_WITHOUT_CLAIM = "result exists without a claim"
 
-_TASK_SUBDIRECTORIES = frozenset({"claims", "results", "outputs"})
+_TASK_SUBDIRECTORIES = frozenset({"claims", "results", "observations", "outputs"})
 _ROOT_FILES = frozenset({"run.json", "outcome.json"})
 _ROOT_DIRECTORIES = frozenset(
     {"workorders", "applicability", "decisions", "tasks", "aggregations", "gates"}
@@ -68,10 +68,12 @@ class Stored:
 
 @dataclass(frozen=True)
 class Attempt:
-    """One published claim and the result that ended it, if any."""
+    """One published claim, the result that ended it, if any, and what was later
+    observed about the uncertain effects of that result."""
 
     claim: Stored
     result: Stored | None = None
+    observations: tuple[Stored, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -343,10 +345,24 @@ def load_outcome(run: RunPaths) -> Stored | None:
     return _load(run, "outcome.json") if is_closed(run) else None
 
 
-def load_tasks(run: RunPaths) -> dict[str, TaskRecords]:
-    """Enumerate ``tasks/<task_id>/`` claims and results; crash leftovers are ignored.
+def _load_observations(
+    run: RunPaths, base: str, results: int
+) -> dict[str, tuple[Stored, ...]]:
+    """``observations/<n>/<k>.json`` by attempt slot; only an ended attempt has any."""
+    slots = {str(number) for number in range(1, results + 1)}
+    directory = f"{base}/observations"
+    names = _list(run, directory, lambda name, kind: kind == "dir" and name in slots)
+    return {
+        name: tuple(load_numbered(run, f"{directory}/{name}", sparse=True))
+        for name in names
+    }
 
-    Slots are contiguous from 1 in both directories and a result needs its claim.
+
+def load_tasks(run: RunPaths) -> dict[str, TaskRecords]:
+    """Enumerate ``tasks/<task_id>/`` claims, results and observations.
+
+    Claim and result slots are contiguous from 1 and a result needs its claim. Crash
+    leftovers are ignored.
     """
     tasks: dict[str, TaskRecords] = {}
     for task_id in _list(
@@ -362,9 +378,14 @@ def load_tasks(run: RunPaths) -> dict[str, TaskRecords]:
         results = load_numbered(run, f"{base}/results")
         if len(results) > len(claims):
             raise ContractError(f"{RESULT_WITHOUT_CLAIM}: {task_id}")
+        observed = _load_observations(run, base, len(results))
         tasks[task_id] = TaskRecords(
             tuple(
-                Attempt(claim, results[index] if index < len(results) else None)
+                Attempt(
+                    claim,
+                    results[index] if index < len(results) else None,
+                    observed.get(str(index + 1), ()),
+                )
                 for index, claim in enumerate(claims)
             )
         )

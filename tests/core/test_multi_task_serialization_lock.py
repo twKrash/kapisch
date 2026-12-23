@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from effect_fixtures import EffectCase
 from kapisch_core import multi_task
 from kapisch_core.task_contract import ContractError
 from multi_task_fixtures import MultiTaskCase, gate_task, task, write_json
@@ -68,6 +69,10 @@ elif operation == "applicability":
     )
 elif operation == "workorder":
     multi_task.publish_workorder_revision(
+        root, run_ref, Reentrant(payload), source_root=root
+    )
+elif operation == "observation":
+    multi_task.record_effect_observation(
         root, run_ref, Reentrant(payload), source_root=root
     )
 else:
@@ -366,6 +371,64 @@ class SerializationLockTests(MultiTaskCase):
                     ):
                         call()
                     self.assertEqual(self.files(), before)
+
+
+class ObservationSerializationLockTests(EffectCase):
+    """The observation producer owns its input like every other producer."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.record = self.observation_record(self.report())
+
+    def test_serialization_can_read_status(self) -> None:
+        self.assertEqual(
+            SerializationLockTests.run_operation(self, "observation", self.record),
+            ["called"],
+        )
+        written = self.stored("tasks/A/observations/1/1.json")
+        self.assertEqual(written.record, self.record)
+
+    def test_mutation_and_overridden_equality_are_not_published(self) -> None:
+        class AnyText(str):
+            def __eq__(self, other: object) -> bool:
+                return True
+
+            __hash__ = str.__hash__
+
+        before = self.files()
+        with self.assertRaisesRegex(ContractError, "^observation does not name"):
+            self.api(
+                "record_effect_observation",
+                {**self.record, "result_digest": AnyText("0" * 64)},
+            )
+        self.assertEqual(self.files(), before)
+
+        class Mutating(dict):
+            def items(self) -> Any:
+                items = list(super().items())
+                self["injected"] = 1
+                return items
+
+        self.api("record_effect_observation", Mutating(self.record))
+        written = self.stored("tasks/A/observations/1/1.json")
+        self.assertEqual(written.record, self.record)
+
+    def test_a_failed_conversion_keeps_the_refusal_order(self) -> None:
+        class Raising(dict):
+            def items(self) -> Any:
+                raise RuntimeError("caller callback failed")
+
+        for state, message in (
+            ("open", "^could not serialize record$"),
+            ("closed", "^Run is closed by an Outcome$"),
+        ):
+            with self.subTest(state=state):
+                if state == "closed":
+                    write_json(self.run_dir / "outcome.json", {})
+                before = self.files()
+                with self.assertRaisesRegex(ContractError, message):
+                    self.api("record_effect_observation", Raising(self.record))
+                self.assertEqual(self.files(), before)
 
 
 class ResultSerializationLockTests(MultiTaskCase):

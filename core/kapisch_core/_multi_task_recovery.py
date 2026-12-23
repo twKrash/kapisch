@@ -22,6 +22,7 @@ from ._multi_task_status import (
     authority_reasons,
     flow_reasons,
     gate_entries,
+    open_effects,
     report_is_current,
 )
 from ._multi_task_store import Attempt, Stored, TaskRecords, slot_number
@@ -29,6 +30,7 @@ from ._multi_task_store import Attempt, Stored, TaskRecords, slot_number
 # Blockers (``retry_blocker``). A readiness blocker is the existing diagnostic text.
 CLOSED = "closed"
 OPEN_CLAIM = "open_claim"
+UNCERTAIN_EFFECT = "uncertain_effect"
 REMOVED = "removed"
 NOT_RETRYABLE = "not_retryable"
 CANCELLED = "cancelled"
@@ -39,6 +41,7 @@ ASSESSMENT = "assessment"
 
 # Next actions (``next_action``); ``None`` means retry recovery adds nothing.
 ADAPTER_RESULT = "adapter_result"
+RESOLVE_EFFECT = "resolve_effect"
 REPLACE_TASK = "replace_task"
 REMOVE_TASK = "remove_task"
 REASSESS_OR_DECIDE = "reassess_or_decide"
@@ -63,7 +66,7 @@ def _assessment_action(snap: Snapshot) -> str:
 
 
 def _attempt_end(records: TaskRecords, status: str) -> dict[str, Any] | None:
-    """Rows 5 to 7: the latest attempt ended in a way that forbids another."""
+    """Rows 6 to 8: the latest attempt ended in a way that forbids another."""
     if status == "cancelled":
         return _view(False, CANCELLED, REPLACE_TASK)
     if status not in RETRYABLE_STATUSES:
@@ -76,7 +79,7 @@ def _attempt_end(records: TaskRecords, status: str) -> dict[str, Any] | None:
 def _readiness_action(
     snap: Snapshot, head: Stored, task: dict[str, Any], reasons: list[str]
 ) -> str | None:
-    """Row 10: a rejected dependency reuse needs a human; a missing one, a gate."""
+    """Row 11: a rejected dependency reuse needs a human; a missing one, a gate."""
     state = reuse_assessment(snap.history, gate_entries(snap), task["depends_on"], head)
     if state == "incompatible":
         return REPLACE_TASK
@@ -94,7 +97,7 @@ def _authority_view(
     head: Stored,
     task: dict[str, Any],
 ) -> dict[str, Any]:
-    """Rows 8 to 12, in order: authority, inputs, readiness, then the checkpoint."""
+    """Rows 9 to 13, in order: authority, inputs, readiness, then the checkpoint."""
     if authority_reasons(snap, head, task):
         return _view(False, AUTHORITY, REASSESS_OR_DECIDE)
     if not inputs_compatible(snap.history.revisions, records.attempts, head):
@@ -117,6 +120,9 @@ def recovery_view(snap: Snapshot, task_id: str) -> dict[str, Any]:
     tip = records.tip
     if tip.result is None:
         return _view(False, OPEN_CLAIM, ADAPTER_RESULT)
+    # Before every other row: removal, success, cancellation or exhaustion settles nothing.
+    if open_effects(snap, tip):
+        return _view(False, UNCERTAIN_EFFECT, RESOLVE_EFFECT)
     head, task = snap.head, head_tasks(snap).get(task_id)
     if head is None or task is None:
         return _view(False, REMOVED, None)

@@ -11,6 +11,7 @@ from ._multi_task_attempts import (
     _revision_index,
     validate_attempts,
 )
+from ._multi_task_effects import validate_observations, validate_releases
 from ._multi_task_schema import DUPLICATE_TASK, task_entries, validate_workorder_shape
 from ._multi_task_store import (
     RunPaths,
@@ -153,6 +154,8 @@ def load_history(run: RunPaths) -> History:
         # No freshness check: a recorded WorkOrder is judged on its binding alone.
         _validate_static_binding(run, history, stored.record)
     validate_attempts(run, history.tasks, revisions)
+    validate_observations(run, history.tasks)
+    validate_releases(history.tasks, history.decisions)
     # Rules 1, 2 and 4 again for every stored transition, so reconstruction cannot
     # accept a history that publication would have refused.
     if revisions:

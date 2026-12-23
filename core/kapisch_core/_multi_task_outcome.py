@@ -5,12 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_effects import _EFFECT_RELEASES
 from ._multi_task_records import open_run, validate_envelope
 from ._multi_task_snapshot import Snapshot, load_snapshot
-from ._multi_task_status import completion_failure, expected_entries
+from ._multi_task_status import completion_failure, effect_releases, expected_entries
 from ._multi_task_store import (
     RunPaths,
     Stored,
+    TaskRecords,
     check_run_root,
     load_outcome,
     open_for_write,
@@ -28,6 +30,13 @@ def _bound(stored: Stored, label: str) -> dict[str, str]:
     return {f"{label}_ref": stored.ref, f"{label}_digest": stored.digest}
 
 
+def _bound_releases(snap: Snapshot, task_id: str) -> dict[str, Any]:
+    """What released the final attempt's effects; nothing for one without effects."""
+    tip = snap.history.tasks.get(task_id, TaskRecords()).tip
+    found = effect_releases(snap, tip)
+    return {_EFFECT_RELEASES: found} if found else {}
+
+
 def compute_outcome(snap: Snapshot) -> dict[str, Any]:
     """The Outcome implied by persisted state; the caller proved conditions 1-8."""
     head, report, gate = snap.head, snap.latest_report, snap.latest_gate
@@ -37,6 +46,7 @@ def compute_outcome(snap: Snapshot) -> dict[str, Any]:
             "task_id": task_id,
             "disposition": "accepted" if entry["in_head"] else "removed",
             **{key: entry[key] for key in _BOUND if key in entry},
+            **_bound_releases(snap, task_id),
         }
         for task_id, entry in expected_entries(snap).items()
     ]
