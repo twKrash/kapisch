@@ -36,4 +36,37 @@ A finding records stable ID, severity, confidence, location, trigger, causal rel
 - **P2**: bounded correctness, resilience, compatibility, observability, or coverage defect. Blocks when acceptance criteria are violated, no safe workaround exists, persisted incorrect state is at risk, or required regression coverage is missing.
 - **P3**: non-blocking maintainability, clarity, or cleanup unless repository policy requires otherwise.
 
-Authoritative approval or readiness requires validated reviewer provenance and current target evidence: repository revision and working-tree state for change targets, or stable artifact identity/version/status and governing authority for non-diff document targets. Validator success is structural evidence only; it does not prove semantic coverage, reviewer identity, or approval. A standalone review remains advisory even when findings are empty.
+In the legacy integrated workflow, authoritative approval or readiness requires validated reviewer provenance and current target evidence: repository revision and working-tree state for change targets, or stable artifact identity/version/status and governing authority for non-diff document targets. Validator success is structural evidence only; it does not prove semantic coverage, reviewer identity, or approval. A standalone review remains advisory even when findings are empty.
+
+## Task-first review lenses
+
+Task-first and standalone findings, recommendations and passes are evidence, never human approval or side-effect authority. Before evaluating, establish the target identity, intended status, audience, governing sources, dependencies and available evidence. Retrieve only applicable context, follow material relationships discovered during review, and name missing or unverified inputs. General documentation and cross-document review do not depend on a Git diff.
+
+A task-first lens is exactly one of these eight identifiers. Risk names and methods are not lens identifiers.
+
+| Identifier | Required context and evaluation criteria | Expected evidence and escalation |
+| --- | --- | --- |
+| `intent_requirements` | Intended outcome, actors, boundaries, acceptance criteria, exclusions, governing requirements; challenge completeness, contradictions and unauthorized scope. | Requirement-to-behavior or requirement-to-artifact trace, counterexample or missing acceptance case. Escalate unresolved intent, authority or material scope choices. |
+| `research_documentation` | Target status and audience, sources, versions, linked documents, relevant implementation, tests and observed behavior; check claims, currency, consistency and usability. | Located primary sources, compared versions, cross-document references and observed mismatches. Escalate missing authority or unverified material claims. |
+| `architecture_contracts` | ADRs, interfaces, schemas, data ownership, compatibility, NFRs and dependencies; check invariants, direction, lifecycle and failure semantics. | Contract and consumer traces, boundary cases, ownership and compatibility evidence. Escalate incompatible changes, conflicting invariants or unresolved design authority. |
+| `decision_readiness` | Material explicit and implicit decisions, assumptions, alternatives, constraints, consequences and remaining questions; challenge proportionality and fidelity to intent. | Decision-to-evidence trace, a viable simpler or safer alternative or why none applies, unresolved trade-offs. Escalate choices requiring human judgment; do not approve them. |
+| `code_quality` | Changed implementation, callers, language and project standards, maintenance boundaries; check correctness, clarity, cohesion, concurrency and failure handling. | Located behavior and execution paths, reproducible trigger and relevant tests. Escalate material correctness, reliability or maintenance risks. |
+| `security_privacy` | Trust boundaries, actors, permissions, selectors, data sensitivity, isolation and external effects; check least privilege and unauthorized paths. | Actor and resource traces, negative access evidence, isolation tests and auditability. Mark applicable restrictions; escalate security or normative violations. |
+| `testing_verification` | Acceptance obligations, tests, verification strategy, failure and restart paths, available runtime evidence; check what is actually proved. | Assertions, commands and results, uncovered cases, negative checks and omissions. Escalate material unverified behavior or inadequate proof. |
+| `operations_deployment` | Deployment, configuration, migration, dependencies, monitoring, recovery, rollback and support constraints; check executability and safe operation. | Operational procedures, failure simulations, migration and rollback evidence, recovery expectations. Escalate unsafe deployment, data loss or unavailable recovery guarantees. |
+
+### Risk methods
+
+The Risk policy still decides which of its lenses apply. Apply them as methods under these identifiers; they are not exclusive ownership boundaries.
+
+- `behavior`: `intent_requirements`, `code_quality`.
+- `api`, `compatibility`: `architecture_contracts`.
+- `security`, `permissions`, `privacy`, `tenant-isolation`, `audit`: `security_privacy`.
+- `data`: `architecture_contracts`, `security_privacy`.
+- `concurrency`: `code_quality`, `architecture_contracts`.
+- `migration`, `recovery`, `operations`: `operations_deployment`.
+- `tests`: `testing_verification`.
+
+Also apply these conditional methods where they apply: semantic consistency and invariants; dependencies and traceability; authority and ownership; temporal and lifecycle consistency; proof obligations and evidence quality; executability, feasibility and simplicity. Apply Decision Challenge to every material decision and Mutation and Side-effect Justification when relevant. Decision Challenge asks whether each explicit or embodied decision fits the requirements, evidence and invariants, and whether a viable simpler or safer alternative exists. Mutation and Side-effect Justification asks, for each write, update, deletion, state transition or external effect, whether it should happen, whose data or resource it touches, under what authority and preconditions, and what verification shows it. Requested emphasis cannot suppress material findings. Record the criteria actually used, evidence, limitations and escalation in the report.
+
+A lens verdict is `pass`, `fail` or `inconclusive`. It states what the review found and is never rewritten by a later human decision.

@@ -97,6 +97,23 @@ def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, An
     return record
 
 
+def _owned_json_copy(value: Any, error_message: str) -> Any:
+    """A plain-JSON copy of a caller's value: what is validated is what is kept.
+
+    Round-tripping the canonical bytes drops subclass behavior (an overridden
+    ``__eq__``), later mutation by the caller, and non-JSON values.
+    """
+    try:
+        return json.loads(
+            _serialize_json(value, error_message),
+            object_pairs_hook=_object_without_duplicate_keys,
+        )
+    except ContractError:
+        raise
+    except Exception as exc:  # caller mapping callbacks; not process control
+        raise ContractError(error_message) from exc
+
+
 def _load(
     root: Path, ref: Any, digest: Any = None, *, require_digest: bool = True
 ) -> dict[str, Any]:

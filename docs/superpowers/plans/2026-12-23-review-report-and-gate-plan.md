@@ -312,6 +312,11 @@ def snapshot(repo: Path) -> dict[str, str]:
         path for path in capture_untracked(repo) if not path.startswith(b".kapisch/")
     )
     state = capture_repository_state(repo, untracked)
+    if any(
+        not e.included and not e.path.startswith(b".kapisch/")
+        for e in state.untracked
+    ):
+        raise RepositoryCaptureError("repository changed during inspection")
     state = dataclasses.replace(
         state, untracked=tuple(e for e in state.untracked if e.included)
     )
@@ -1124,4 +1129,3 @@ Provide the base revision, scoped diff, new tests, complete command outcomes, in
 ## Execution handoff
 
 The owner selected native execution with `superpowers:executing-plans` and one whole-diff independent review per PR. The execution method is not an open choice. Obtain the owner's confirmation that the saved specification and plan capture the intended work before starting implementation. At each commit checkpoint wait for explicit authorization.
-

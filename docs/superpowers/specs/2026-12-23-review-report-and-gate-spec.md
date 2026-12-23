@@ -1,9 +1,9 @@
 # Portable ReviewReport and optional review gate — implementation specification
 
-**Date:** 2026-12-23  
-**Workstreams:** WS-3.1 remainder and WS-3  
-**Status:** Implementation specification for the owner-approved design  
-**Delivery:** PR 1 — portable report and reviewer contract; PR 2 — expanded-Run review gate  
+**Date:** 2026-12-23\
+**Workstreams:** WS-3.1 remainder and WS-3\
+**Status:** Implementation specification for the owner-approved design\
+**Delivery:** PR 1 — portable report and reviewer contract; PR 2 — expanded-Run review gate\
 **Source baseline:** `origin/main`, `fed6178`
 
 ## 1. Authority and scope
@@ -168,9 +168,9 @@ Each item is exactly `ref: text`, `version: text`, `digest: digest`. `artifacts`
 
 Artifact refs are stable resource identifiers, not instructions to open files. The portable validator never fetches a URL or resolves a host path. No Git revision, branch or checkout is required.
 
-**Revision evidence ownership.** The reviewer supplies the reviewed base, head and working-tree digest as evidence. The report must describe the actual reviewed snapshot, including uncommitted changes when present; `working_tree_digest` is the SHA-256 of the repository state fingerprint printed by the helper below, not the result JSON digest, a Git commit ID or a claim that the checkout was clean. The reviewer never constructs or hashes a manifest by hand. If the helper is unavailable or fails, the reviewer must disclose the limitation and not claim a passing review of unverified Git content.
+**Revision evidence ownership.** The reviewer supplies the reviewed base, head and working-tree digest as evidence. The report must describe the actual reviewed snapshot, including uncommitted changes when present; `working_tree_digest` is the SHA-256 of the repository state fingerprint printed by the helper below, not the result JSON digest, a Git commit ID or a claim that the checkout was clean. The reviewer never constructs or hashes a manifest by hand. If the helper is unavailable or fails, no report for Git work is produced; the reviewer returns a findings-only scope blocker that names the failure.
 
-**Snapshot helper.** PR 1 adds `core/kapisch_core/review_snapshot.py`, run as `python -m kapisch_core.review_snapshot --repo <root>`. It prints one JSON object, `{"head": <commit>, "working_tree_digest": <digest>}`, and exits 0; on any capture failure it prints the error to stderr and exits 1 with no stdout. The digest is `sha256(capture_repository_state(root, untracked).canonical_bytes())`, where `untracked` is every nonignored untracked path from `capture_untracked` except those under `.kapisch/`. Before encoding, drop the entries the capture marks as not included (`dataclasses.replace(state, untracked=tuple(e for e in state.untracked if e.included))`): the capture otherwise records every untracked path, so `.kapisch/` records would change the digest. It reuses the existing capture (`_repository_fingerprint.py`): HEAD, index, worktree and untracked content, with its concurrent-change checks, and no new manifest format. It writes nothing. The helper does not report `base`; the reviewer takes it from the review request or claim. The digest is evidence only: the validator and replay never recompute it, so a later change to the fingerprint encoding does not invalidate stored reports. Where `kapisch_core` is not importable, a reviewer cannot pass Git content.
+**Snapshot helper.** PR 1 adds `core/kapisch_core/review_snapshot.py`, run as `python -m kapisch_core.review_snapshot --repo <root>`. It prints one JSON object, `{"head": <commit>, "working_tree_digest": <digest>}`, and exits 0; on any capture failure it prints the error to stderr and exits 1 with no stdout. The digest is `sha256(capture_repository_state(root, untracked).canonical_bytes())`, where `untracked` is every nonignored untracked path from `capture_untracked` except those under `.kapisch/`. Before encoding, drop the entries the capture marks as not included (`dataclasses.replace(state, untracked=tuple(e for e in state.untracked if e.included))`): the capture otherwise records every untracked path, so `.kapisch/` records would change the digest. It reuses the existing capture (`_repository_fingerprint.py`): HEAD, index, worktree and untracked content, with its concurrent-change checks, and no new manifest format. An untracked path outside `.kapisch/` that the capture did not include appeared after listing, so the helper fails. It writes nothing. The helper does not report `base`; the reviewer takes it from the review request or claim. The digest is evidence only: the validator and replay never recompute it, so a later change to the fingerprint encoding does not invalidate stored reports.
 
 ### 3.5 Lens evaluations
 
