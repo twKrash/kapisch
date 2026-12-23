@@ -287,6 +287,98 @@ test("a dispatched Run takes no new decisions", async () => temp(async (cwd) => 
   await assertNoDecisionFiles(cwd);
 }));
 
+async function runFiles(runDirectory: string): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const entry of await readdir(runDirectory, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    files[path] = entry.isFile() ? await readFile(path, "utf8") : "directory";
+  }
+  return files;
+}
+
+const expandedEnvelope = { run_id: RUN_ID, format: "multi_task_dag_v1", workorder_ref: `.kapisch/runs/${RUN_ID}/workorders/1.json` };
+
+for (const state of ["open", "closed"]) {
+  for (const [decisionType, answer] of [["approval", "no"], ["external_effect_authorization", "authorize"]]) {
+    test(`expanded Run (${state}) is left unchanged by a pending ${decisionType} answer`, async () => temp(async (cwd) => {
+      const runDirectory = join(cwd, ".kapisch", "runs", RUN_ID);
+      await writeFile(join(runDirectory, "run.json"), JSON.stringify(expandedEnvelope));
+      if (state === "closed") await writeFile(join(runDirectory, "outcome.json"), "{}\n");
+      const before = await runFiles(runDirectory);
+
+      const f = fixture([assistant({ ...request, decision_type: decisionType })], { cwd });
+      assert.deepEqual(await f.input({ text: answer }, f.context), { action: "handled" });
+      assert.match(f.notices[0], /not a single-task Run.*kapisch-decision-dismiss/);
+      await f.commands.get("kapisch-decision-repair")!("", f.context);
+      assert.equal(f.sent.length, 0);
+      assert.match(f.notices[1], /not a single-task Run/);
+      assert.deepEqual(await runFiles(runDirectory), before);
+    }));
+  }
+}
+
+test("a canonical single-task run.json still accepts decisions, whatever its other fields hold", async () => {
+  const extras = [
+    {},
+    { format: "multi_task_dag_v1" },
+    { note: "run_id" },
+    { long: "x".repeat(16_000_000) },
+    { attempt_allocation: { attempt_id: "workorder_ref" } },
+    { advisory_review: { status: "performed", workorder_ref: `.kapisch/runs/${RUN_ID}/workorder.json` } },
+  ];
+  for (const extra of extras) {
+    await temp(async (cwd) => {
+      const runDirectory = join(cwd, ".kapisch", "runs", RUN_ID);
+      await writeFile(join(runDirectory, "run.json"), JSON.stringify({ run_id: RUN_ID, workorder_ref: `.kapisch/runs/${RUN_ID}/workorder.json`, dispatch_state: "ready", ...extra }));
+      const f = fixture([assistant()], { cwd });
+      assert.deepEqual(await f.input({ text: "I approve." }, f.context), { action: "continue" });
+      assert.equal((await readdir(join(runDirectory, "decisions"))).length, 1);
+    });
+  }
+});
+
+test("an unreadable or unroutable run.json fails closed without writing", async () => {
+  const { format: _format, ...unmarked } = expandedEnvelope;
+  const legacyRef = `.kapisch/runs/${RUN_ID}/workorder.json`;
+  const contents = [
+    "{", "null", "{}", JSON.stringify(unmarked),
+    JSON.stringify({ run_id: RUN_ID, workorder_ref: ".kapisch/runs/other/workorder.json" }),
+    JSON.stringify({ workorder_ref: legacyRef }),
+    JSON.stringify({ run_id: runIdFor(2), workorder_ref: legacyRef }),
+    `{"run_id":"${RUN_ID}","workorder_ref":"${expandedEnvelope.workorder_ref}","workorder_ref":"${legacyRef}"}`,
+    `{"run_id":"${runIdFor(2)}","nested":{},"run_id":"${RUN_ID}","workorder_ref":"${legacyRef}"}`,
+    `{"run_id":"${runIdFor(2)}","long":"${"x".repeat(8_000_000)}","run_id":"${RUN_ID}","workorder_ref":"${legacyRef}"}`,
+    `{"r\\u0075n_id" : "${runIdFor(2)}","run_id":"${RUN_ID}","workorder_ref":"${legacyRef}"}`,
+  ];
+  for (const content of contents) {
+    await temp(async (cwd) => {
+      const runDirectory = join(cwd, ".kapisch", "runs", RUN_ID);
+      await writeFile(join(runDirectory, "run.json"), content);
+      const f = fixture([assistant()], { cwd });
+      assert.deepEqual(await f.input({ text: "I approve." }, f.context), { action: "handled" });
+      assert.equal(f.notices.length, 1);
+      assert.deepEqual(await readdir(runDirectory), ["run.json"]);
+    });
+  }
+});
+
+test("a run.json that is not a regular file fails closed without writing", async () => {
+  const creators = [
+    (path: string) => symlink("missing.json", path),
+    async (path: string) => { execFileSync("mkfifo", [path]); },
+  ];
+  for (const create of creators) {
+    await temp(async (cwd) => {
+      const runDirectory = join(cwd, ".kapisch", "runs", RUN_ID);
+      await create(join(runDirectory, "run.json"));
+      const f = fixture([assistant()], { cwd });
+      assert.deepEqual(await f.input({ text: "I approve." }, f.context), { action: "handled" });
+      assert.equal(f.notices.length, 1);
+      assert.deepEqual(await readdir(runDirectory), ["run.json"]);
+    });
+  }
+});
+
 test("repair does not regenerate a valid request for an open Run", async () => temp(async (cwd) => {
   const f = fixture([assistant()], { cwd, sessionFile: join(cwd, "valid-session.jsonl") });
   await f.commands.get("kapisch-decision-repair")!("", f.context);
