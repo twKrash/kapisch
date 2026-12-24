@@ -9,9 +9,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ._multi_task_attempt_view import reported_attempt
+from ._multi_task_attempts import claimed_task
 from ._multi_task_carry_forward import check_entry
 from ._multi_task_effects import UNRESOLVED_EFFECT
 from ._multi_task_records import open_run
+from ._multi_task_review_gate import check_entry_reviews
 from ._multi_task_schema import valid_gate_issue
 from ._multi_task_snapshot import (
     Snapshot,
@@ -20,9 +23,15 @@ from ._multi_task_snapshot import (
     require_report_attempts,
     valid_gate_task_shape,
 )
-from ._multi_task_status import DECISION_SET_STALE, current_decision_set, open_effects
+from ._multi_task_status import (
+    DECISION_SET_STALE,
+    current_decision_set,
+    current_superseded,
+    open_effects,
+)
 from ._multi_task_store import (
     Stored,
+    TaskRecords,
     open_for_write,
     owned_json_outcome,
     publish,
@@ -64,10 +73,10 @@ def _check_task_shape(entry: Any, known: set[str]) -> None:
 def _check_eligible(
     snap: Snapshot, entry: dict[str, Any], reported: dict[str, Any]
 ) -> None:
-    """``eligible`` needs a succeeded report entry, the persisted result, no violations
-    and no unresolved remote effect."""
-    records = snap.history.tasks.get(entry["task_id"])
-    tip = records.tip if records else None
+    """``eligible`` needs a succeeded report entry, the persisted result, no violations,
+    no unresolved remote effect and an accepting review per required lens."""
+    records = snap.history.tasks.get(entry["task_id"], TaskRecords())
+    tip = records.tip
     result = tip.result if tip else None
     if (
         reported["status"] != "succeeded"
@@ -76,12 +85,23 @@ def _check_eligible(
     ):
         raise ContractError(NOT_SUCCEEDED)
     given = (entry["accepted_result_ref"], entry["accepted_result_digest"])
-    if given != (result.ref, result.digest):
+    if reported_attempt(reported, records) != tip or given != (
+        result.ref,
+        result.digest,
+    ):
         raise ContractError(RESULT_MISMATCH)
     if result.record["scope_violations"]:
         raise ContractError(HAS_VIOLATIONS)
     if open_effects(snap, tip):
         raise ContractError(f"{UNRESOLVED_EFFECT}: {entry['task_id']}")
+    check_entry_reviews(
+        entry,
+        tip,
+        claimed_task(snap.history.revisions, tip.claim).get("review"),
+        snap.history,
+        len(snap.history.reviews),
+        current_superseded(snap),
+    )
 
 
 def _check_issue(issue: Any, known: set[str]) -> None:
@@ -143,13 +163,20 @@ def record_gate(
             raise failure
         assert owned is not None
         gate = owned
+        if "review_seq" in gate:
+            raise ContractError(INVALID_GATE_FIELDS)
         snap = load_snapshot(run)
         report = _judged_report(snap, gate)
         number = slot_number(report)
-        existing = [slot_number(stored) for stored in snap.gates]
+        existing = {slot_number(stored): stored.record for stored in snap.gates}
         if number in existing:
+            # Compare the caller's content under the marker the gate was stamped with.
+            if "review_seq" in existing[number]:
+                gate = {**gate, "review_seq": existing[number]["review_seq"]}
             return publish(run, f"gates/{number}.json", gate)
         if existing and number < max(existing):
             raise ContractError(GATE_NOT_NEWER)
         _check_gate(snap, gate, report)
+        if snap.history.reviews:
+            gate = {**gate, "review_seq": len(snap.history.reviews)}
         return publish(run, f"gates/{number}.json", gate)

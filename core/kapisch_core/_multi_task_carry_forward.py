@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+from ._multi_task_attempt_view import reported_attempt
 from ._multi_task_attempts import (
     RETRYABLE_STATUSES,
     claimed_task,
@@ -12,7 +13,7 @@ from ._multi_task_attempts import (
 )
 from ._multi_task_records import History
 from ._multi_task_schema import authority_binding, issue_lineage, task_entries
-from ._multi_task_store import Attempt, Stored
+from ._multi_task_store import Attempt, Stored, TaskRecords
 from ._task_artifacts import ContractError
 
 INVALID_CARRY_FORWARD = "invalid carry-forward assessment"
@@ -159,15 +160,20 @@ def reuse_current(entry: dict[str, Any], history: History, target: Stored) -> bo
     if entry.get("eligibility") != "eligible":
         return False
     records = history.tasks.get(entry["task_id"])
-    tip = records.tip if records else None
+    return _reuses(entry, history, records.tip if records else None, target)
+
+
+def _reuses(
+    entry: dict[str, Any], history: History, attempt: Attempt | None, target: Stored
+) -> bool:
     if (
-        tip is None
-        or tip.result is None
-        or not _names(entry, "accepted_result", tip.result)
+        attempt is None
+        or attempt.result is None
+        or not _names(entry, "accepted_result", attempt.result)
     ):
         return False
-    return not authority_changed(history, tip.claim, target) or carries(
-        entry, _REUSE, tip.result, target
+    return not authority_changed(history, attempt.claim, target) or carries(
+        entry, _REUSE, attempt.result, target
     )
 
 
@@ -189,8 +195,11 @@ def check_entry(entry: dict[str, Any], report: Stored, history: History) -> None
         raise ContractError(CARRY_FORWARD_UNBOUND)
     if has_assessment:
         _check_assessment(entry, report, history, target)
-    if eligible and not reuse_current(entry, history, target):
-        raise ContractError(REUSE_UNASSESSED)
+    if eligible:
+        records = history.tasks.get(entry["task_id"], TaskRecords())
+        judged = reported_attempt(_find_entry(report.record, entry["task_id"]), records)
+        if not _reuses(entry, history, judged, target):
+            raise ContractError(REUSE_UNASSESSED)
 
 
 def checkpoint_current(

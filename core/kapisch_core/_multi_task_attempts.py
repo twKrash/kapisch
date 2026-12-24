@@ -84,7 +84,8 @@ _ATTEMPT_ID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
 _SLOT = re.compile(r"[1-9][0-9]*")
-_Bound = tuple[int, int]  # (WorkOrder revision slot, gate slot; 0 for no gate)
+# (WorkOrder revision slot, gate slot, review prefix); 0 for no gate or no review.
+_Bound = tuple[int, int, int]
 _Index = dict[tuple[str, str], Stored]  # (ref, digest) -> WorkOrder revision
 
 
@@ -146,9 +147,12 @@ def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) 
     # Slot 1 has no ``retry_of``; every later slot links its predecessor, and binds
     # releases when that reported effects (``validate_releases`` checks them).
     fields = _CLAIM_FIELDS if slot == 1 else _CLAIM_FIELDS | {"retry_of"}
-    optional = set() if slot == 1 else {_EFFECT_RELEASES}
+    optional = {"review_seq"} | (set() if slot == 1 else {_EFFECT_RELEASES})
+    review_seq = claim.get("review_seq", 1)
     return (
         set(claim) - optional == fields
+        and type(review_seq) is int
+        and review_seq >= 1
         and _claim_identity(run, task_id, slot, claim)
         and claim["mode"] in REPOSITORY_MODES
         and all(
@@ -356,7 +360,7 @@ def _check_claim(
     seen.add(record["attempt_id"])
     gate = _gate_slot(run, record)
     assert gate is not None  # _valid_claim accepted the binding
-    return slot_number(work), gate
+    return slot_number(work), gate, record.get("review_seq", 0)
 
 
 def _check_successor(

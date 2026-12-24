@@ -16,6 +16,15 @@ from ._multi_task_carry_forward import (
     checkpoint_rejected,
     reuse_assessment,
 )
+from ._multi_task_review_flow import REVIEW_GATE_REQUIRED
+from ._multi_task_review_gate import (
+    REVIEW_DECISION_STALE,
+    REVIEW_FAILED,
+    REVIEW_INCONCLUSIVE,
+    REVIEW_MISSING,
+    REVIEW_NOT_INDEPENDENT,
+    REVIEW_OVERRIDE_REQUIRED,
+)
 from ._multi_task_snapshot import Snapshot, head_tasks
 from ._multi_task_status import (
     REUSE_NOT_ASSESSED,
@@ -24,6 +33,7 @@ from ._multi_task_status import (
     gate_entries,
     open_effects,
     report_is_current,
+    task_review_blockers,
 )
 from ._multi_task_store import Attempt, Stored, TaskRecords, slot_number
 
@@ -38,6 +48,9 @@ EXHAUSTED = "exhausted"
 AUTHORITY = "authority"
 INPUTS_CHANGED = "inputs_changed"
 ASSESSMENT = "assessment"
+AWAITING_REVIEW = "review_missing"
+AWAITING_OVERRIDE = "review_override_required"
+AWAITING_GATE = "review_gate_required"
 
 # Next actions (``next_action``); ``None`` means retry recovery adds nothing.
 ADAPTER_RESULT = "adapter_result"
@@ -48,6 +61,7 @@ REASSESS_OR_DECIDE = "reassess_or_decide"
 PUBLISH_REPORT_AND_GATE = "publish_report_and_gate"
 PUBLISH_GATE = "publish_gate"
 RETRY_TASK = "retry_task"
+RECORD_REVIEW = "record_review_report"
 
 
 def _view(eligible: bool, blocker: str | None, action: str | None) -> dict[str, Any]:
@@ -111,6 +125,25 @@ def _authority_view(
     return _view(True, None, RETRY_TASK)
 
 
+def _review_view(snap: Snapshot, task_id: str) -> dict[str, Any] | None:
+    """A succeeded result whose required review is not yet accepted."""
+    tip = snap.history.tasks[task_id].tip
+    # No gate can accept an out-of-scope result, so no review step helps it.
+    if tip and tip.result and tip.result.record.get("scope_violations"):
+        return None
+    found = {blocker for _, blocker in task_review_blockers(snap, task_id) or []}
+    if found & {REVIEW_MISSING, REVIEW_NOT_INDEPENDENT}:
+        return _view(False, AWAITING_REVIEW, RECORD_REVIEW)
+    if REVIEW_OVERRIDE_REQUIRED in found:
+        return _view(False, AWAITING_OVERRIDE, REASSESS_OR_DECIDE)
+    # No gate passes while any lens stands rejected.
+    if found & {REVIEW_FAILED, REVIEW_INCONCLUSIVE}:
+        return None
+    if found & {REVIEW_GATE_REQUIRED, REVIEW_DECISION_STALE}:
+        return _view(False, AWAITING_GATE, _assessment_action(snap))
+    return None
+
+
 def recovery_view(snap: Snapshot, task_id: str) -> dict[str, Any]:
     if snap.closed:
         return _view(False, CLOSED, None)
@@ -126,5 +159,7 @@ def recovery_view(snap: Snapshot, task_id: str) -> dict[str, Any]:
     head, task = snap.head, head_tasks(snap).get(task_id)
     if head is None or task is None:
         return _view(False, REMOVED, None)
+    if pending := _review_view(snap, task_id):
+        return pending
     ended = _attempt_end(records, tip.result.record["status"])
     return ended or _authority_view(snap, records, tip, head, task)

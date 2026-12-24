@@ -194,6 +194,7 @@ Every record is immutable and published by one helper under the Run lock (`.kapi
 | `tasks/<task_id>/claims/<n>.json` (n > 1) | `retry_task` | contiguous from 2, at most `MAX_ATTEMPTS` |
 | `tasks/<task_id>/results/<n>.json` | `record_attempt_result` | the named attempt's own slot |
 | `tasks/<task_id>/observations/<n>/<k>.json` | `record_effect_observation` | attempt `n`, 1-based effect position `k` in its result; sparse |
+| `reviews/<n>.json` | `record_review_report` | contiguous from 1; the `review_report/1` itself |
 | `aggregations/<n>.json` | `record_aggregation` | contiguous from 1 |
 | `gates/<n>.json` | `record_gate` | sparse, increasing; judges `aggregations/<n>.json` |
 | `outcome.json` | `publish_multi_task_outcome` | one |
@@ -202,7 +203,11 @@ Every record is immutable and published by one helper under the Run lock (`.kapi
 
 ### WorkOrder revisions
 
-A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the decision and applicability bindings, `subject`, `scope`, `governing_inputs` and non-empty `tasks[]`. Each task has `task_id`, `scope`, `acceptance_criteria`, `required_capabilities`, `depends_on` (declared IDs only, acyclic), `repository_access` (`{mode: read|write}`), `write_targets` (empty for `read`, non-empty for `write`, never under `.kapisch/`; a trailing `/` means a directory), optional reference-only `evidence_inputs`, `scope_result` and `scope_reason`. History is linear and a claimed task is frozen: it either reappears unchanged from the WorkOrder its claim binds or is absent. A new task ID needs no new decision. Removing a task, reintroducing a changed one, changing any field other than `depends_on` or `scope_reason`, or changing `subject` or `scope` needs a new approval decision that no earlier revision binds, with fresh applicability. No task is ever forgotten. Reconstruction replays identity, frozen-task and approval rules on every stored transition, with the same checks as publication, so a history that publication would refuse does not load. It does not re-check governing-input freshness.
+A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the decision and applicability bindings, `subject`, `scope`, `governing_inputs` and non-empty `tasks[]`. Each task has `task_id`, `scope`, `acceptance_criteria`, `required_capabilities`, `depends_on` (declared IDs only, acyclic), `repository_access` (`{mode: read|write}`), `write_targets` (empty for `read`, non-empty for `write`, never under `.kapisch/`; a trailing `/` means a directory), optional reference-only `evidence_inputs`, `scope_result` and `scope_reason`. History is linear and a claimed task is frozen: it either reappears unchanged from the WorkOrder its claim binds or is absent. A new task ID needs no new decision. Removing a task, reintroducing a changed one, changing any field other than `depends_on` or `scope_reason`, or changing `subject` or `scope` needs a new approval decision that no earlier revision binds, with fresh applicability. No task is ever forgotten. Dropping a dependency edge is free unless a task carrying `review` in the previous revision thereby leaves another task's transitive dependencies; that also needs a new approval decision.
+
+A task may carry `review`: exactly `lenses` (non-empty, unique `review_report/1` lens identifiers) and `exceptions` (`none` or `blocking_p2`). Absence means no review requirement and nothing is written for it. A report for Git work needs the snapshot helper, so in a repository it cannot capture (submodules, sparse checkout, skip-worktree or intent-to-add entries, untracked symlinks, nested repositories, or a host without `/proc/self/fd`) a required lens can never be satisfied. `record_review_report` accepts only an `attempt` target that binds a stored result of this Run, with `revision.base` equal to that claim's `base_commit`; each call is a new report. A single-task WorkOrder refuses `review`.
+
+Reconstruction replays identity, frozen-task and approval rules on every stored transition, with the same checks as publication, so a history that publication would refuse does not load. It does not re-check governing-input freshness.
 
 ### Claim and result
 
@@ -308,6 +313,7 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
     "tasks/<task_id>/observations/<n>/<k>.json": "record_effect_observation",
     "aggregations/<n>.json": "record_aggregation",
     "gates/<n>.json": "record_gate",
+    "reviews/<n>.json": "record_review_report",
     "outcome.json": "publish_multi_task_outcome"
   },
   "enums": {
@@ -429,7 +435,8 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
       "kapisch_target": "write target is under .kapisch",
       "invalid_evidence_input": "invalid task evidence input",
       "invalid_scope_result": "invalid task scope result",
-      "outside_targets": "output is outside the write targets"
+      "outside_targets": "output is outside the write targets",
+      "invalid_review_requirement": "invalid task review requirement"
     },
     "snapshot": {
       "invalid_claim": "invalid claim record",

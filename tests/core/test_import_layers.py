@@ -11,8 +11,11 @@ LAYERS = (
     "_multi_task_store",
     "_multi_task_effects",
     "_multi_task_schema",
+    "_multi_task_reviews",
     "_multi_task_attempts",
     "_multi_task_records",
+    "_multi_task_review_gate",
+    "_multi_task_review_flow",
     "_multi_task_observation",
     "_multi_task_authority",
     "_multi_task_attempt_view",
@@ -25,6 +28,7 @@ LAYERS = (
     "_multi_task_outputs",
     "_multi_task_execution",
     "_multi_task_aggregation",
+    "_multi_task_review_publication",
     "multi_task",
 )
 

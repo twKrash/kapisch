@@ -216,6 +216,8 @@ def _claim_record(
         "gate_digest": None if gate is None else gate.digest,
         **claim_facts,
     }
+    if snap.history.reviews:  # read under the Run lock: the reports before this claim
+        claim["review_seq"] = len(snap.history.reviews)
     if prior is not None and prior.result is not None:
         claim["retry_of"] = {"ref": prior.result.ref, "digest": prior.result.digest}
         if bound := _multi_task_status.effect_releases(snap, prior):

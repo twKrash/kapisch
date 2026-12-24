@@ -38,7 +38,15 @@ RESULT_WITHOUT_CLAIM = "result exists without a claim"
 _TASK_SUBDIRECTORIES = frozenset({"claims", "results", "observations", "outputs"})
 _ROOT_FILES = frozenset({"run.json", "outcome.json"})
 _ROOT_DIRECTORIES = frozenset(
-    {"workorders", "applicability", "decisions", "tasks", "aggregations", "gates"}
+    {
+        "workorders",
+        "applicability",
+        "decisions",
+        "tasks",
+        "aggregations",
+        "gates",
+        "reviews",
+    }
 )
 _HEX = frozenset("0123456789abcdef")
 

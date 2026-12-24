@@ -10,8 +10,14 @@ from typing import Any
 
 from . import _multi_task_effects
 from ._multi_task_attempt_view import attempt_entry
+from ._multi_task_attempts import claimed_task
 from ._multi_task_carry_forward import reuse_current
 from ._multi_task_effects import releases, reported_effects
+from ._multi_task_review_flow import (
+    ancestor_review_reasons,
+    latest_result,
+    lens_blockers,
+)
 from ._multi_task_schema import issue_lineage
 from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks
 from ._multi_task_store import CLOSED, Attempt, Stored, TaskRecords, slot_number
@@ -67,11 +73,14 @@ def effect_releases(
     """Per effect the attempt reports, the evidence that releases it now."""
     if attempt is None or not reported_effects(attempt.result):
         return []
-    decisions = snap.history.decisions
-    superseded = _validate_supersession_graph(
-        snap.run.state, snap.run.directory, decisions
+    return releases(attempt, snap.history.decisions, current_superseded(snap))
+
+
+def current_superseded(snap: Snapshot) -> set[str]:
+    """Every decision id the Run's decisions supersede now."""
+    return _validate_supersession_graph(
+        snap.run.state, snap.run.directory, snap.history.decisions
     )
-    return releases(attempt, decisions, superseded)
 
 
 def open_effects(snap: Snapshot, attempt: Attempt | None) -> list[dict[str, str]]:
@@ -138,10 +147,41 @@ def authority_reasons(snap: Snapshot, head: Stored, task: dict[str, Any]) -> lis
 def flow_reasons(
     snap: Snapshot, tasks: dict[str, dict[str, Any]], task_id: str, head: Stored
 ) -> list[str]:
-    """Dependencies not eligible or not reusable, then open gate issues."""
-    return _dependency_reasons(
-        snap, tasks[task_id]["depends_on"], head
-    ) + _issue_reasons(snap, tasks, task_id)
+    """Dependencies not eligible or not reusable, then open gate issues, then
+    reviewed ancestors the latest gate no longer releases."""
+    return (
+        _dependency_reasons(snap, tasks[task_id]["depends_on"], head)
+        + _issue_reasons(snap, tasks, task_id)
+        + ancestor_review_reasons(
+            snap.history,
+            head,
+            snap.latest_gate,
+            task_id,
+            len(snap.history.reviews),
+            current_superseded(snap),
+        )
+    )
+
+
+def task_review_blockers(snap: Snapshot, task_id: str) -> list[tuple[str, str]] | None:
+    """``(lens, blocker)`` for a succeeded result its task requires review of;
+    ``None`` when there is nothing to review."""
+    tip = snap.history.tasks.get(task_id, TaskRecords()).tip
+    result = latest_result(snap.history, task_id)
+    if tip is None or result is None:
+        return None
+    requirement = claimed_task(snap.history.revisions, tip.claim).get("review")
+    if requirement is None:
+        return None
+    return lens_blockers(
+        snap.history,
+        snap.latest_gate,
+        task_id,
+        requirement,
+        result,
+        len(snap.history.reviews),
+        current_superseded(snap),
+    )
 
 
 def readiness_reasons(
@@ -253,8 +293,10 @@ def _head_eligible(
 ) -> str | None:
     entries = gate_entries(snap)
     for task_id, task in head_tasks(snap).items():
-        if task["scope_result"] != "in_scope" or not reuse_current(
-            entries.get(task_id, {}), snap.history, head
+        if (
+            task["scope_result"] != "in_scope"
+            or not reuse_current(entries.get(task_id, {}), snap.history, head)
+            or task_review_blockers(snap, task_id)
         ):
             return f"{HEAD_TASK_NOT_ELIGIBLE}: {task_id}"
     return None

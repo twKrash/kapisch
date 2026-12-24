@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -12,7 +12,13 @@ from ._multi_task_attempts import (
     validate_attempts,
 )
 from ._multi_task_effects import validate_observations, validate_releases
-from ._multi_task_schema import DUPLICATE_TASK, task_entries, validate_workorder_shape
+from ._multi_task_reviews import validate_stored_review
+from ._multi_task_schema import (
+    DUPLICATE_TASK,
+    task_entries,
+    task_lineage,
+    validate_workorder_shape,
+)
 from ._multi_task_store import (
     RunPaths,
     Stored,
@@ -23,6 +29,10 @@ from ._multi_task_store import (
     load_tasks,
     locked,
     slot_number,
+)
+from ._review_decisions import (
+    REVIEW_DECISION_TYPES,
+    validate_review_decision_target,
 )
 from ._task_artifacts import (
     _RUN_ID,
@@ -128,6 +138,7 @@ class History:
     applicability: list[Stored]
     decisions: dict[str, _DecisionRecord]
     tasks: dict[str, TaskRecords]
+    reviews: list[Stored] = field(default_factory=list)
 
 
 def decision_records(run: RunPaths) -> dict[str, _DecisionRecord]:
@@ -150,6 +161,7 @@ def load_history(run: RunPaths) -> History:
         load_numbered(run, "applicability"),
         decision_records(run),
         load_tasks(run),
+        load_numbered(run, "reviews"),
     )
     for stored in revisions:
         # No freshness check: a recorded WorkOrder is judged on its binding alone.
@@ -157,6 +169,11 @@ def load_history(run: RunPaths) -> History:
     validate_attempts(run, history.tasks, revisions)
     validate_observations(run, history.tasks)
     validate_releases(history.tasks, history.decisions)
+    for review in history.reviews:
+        validate_stored_review(review, history.tasks)
+    for record in history.decisions.values():
+        if record.decision["decision_type"] in REVIEW_DECISION_TYPES:
+            validate_review_decision_target(record.decision, history.reviews)
     # Rules 1, 2 and 4 again for every stored transition, so reconstruction cannot
     # accept a history that publication would have refused.
     if revisions:
@@ -262,8 +279,9 @@ class _Transitions:
 
     def _approval_required(self, work: dict[str, Any]) -> bool:
         """Rule 4: removal, reintroduction with a changed entry, or a changed task
-        other than its edges or scope reason. A changed subject or scope cannot reach
-        here: the caller's binding check already ties them to this same decision."""
+        other than its edges or scope reason, or an edge change that drops a reviewed
+        dependency. A changed subject or scope cannot reach here: the caller's
+        binding check already ties them to this same decision."""
         entries = task_entries(work)
         if set(self.head_entries) - set(entries):
             return True
@@ -274,6 +292,11 @@ class _Transitions:
                     _approval_relevant(entry),
                 )
                 if _canonical(before) != _canonical(after):
+                    return True
+                lost = task_lineage(self.head_entries, task_id) - task_lineage(
+                    entries, task_id
+                )
+                if any("review" in self.head_entries[other] for other in lost):
                     return True
             elif task_id in self.last_seen and _canonical(
                 self.last_seen[task_id]

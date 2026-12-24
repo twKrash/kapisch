@@ -22,6 +22,10 @@ from ._multi_task_store import (
     owned_json_outcome,
     publish,
 )
+from ._review_decisions import (
+    REVIEW_DECISION_TYPES,
+    validate_review_decision_target,
+)
 from ._task_artifacts import ContractError, _required_id, _serialize_json
 from ._task_authority import _validate_applicability, _validate_governing_binding
 from ._task_decisions import (
@@ -62,6 +66,10 @@ def publish_multi_task_decision(
         decision_id = _required_id(owned_decision, "decision_id", "decision identity")
         ref = f"{run.directory}/decisions/{decision_id}.json"
         _validate_decision_fields(owned_decision, run.directory, ref)
+        if owned_decision["decision_type"] in REVIEW_DECISION_TYPES:
+            validate_review_decision_target(
+                owned_decision, load_numbered(run, "reviews")
+            )
         records = decision_records(run)
         if ref not in records:
             staged = {

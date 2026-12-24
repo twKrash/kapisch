@@ -12,6 +12,7 @@ from typing import Any
 
 from ._multi_task_effects import release_decision_ids, releases
 from ._multi_task_records import History
+from ._multi_task_review_gate import review_decision_ids
 from ._multi_task_schema import task_entries
 from ._multi_task_store import Stored, TaskRecords, slot_number
 from ._protocol_formats import is_sha256_digest
@@ -106,9 +107,39 @@ def _superseded_at_claim(
     }
     established.update(released)
     through = 0 if gate is None else slot_number(gate)
-    for other in gates:
-        if slot_number(other) <= through:
-            established.update(_completion_decisions(other, history))
+    established.update(_established_by_gates(history, gates, through))
+    return _lineage(established, _supersession_edges(history))
+
+
+def _established_by_gates(
+    history: History, gates: list[Stored], through: int
+) -> set[str]:
+    """Decisions the gates in slots up to ``through`` named or consumed."""
+    established: set[str] = set()
+    for gate in gates:
+        if slot_number(gate) <= through:
+            established.update(_completion_decisions(gate, history))
+            tasks = gate.record.get("tasks")
+            for entry in tasks if isinstance(tasks, list) else []:
+                established.update(review_decision_ids(entry, history))
+    return established
+
+
+def _superseded_at_gate(
+    history: History,
+    report_work: Stored,
+    gate: Stored,
+    gates: list[Stored],
+    released: Iterable[str],
+) -> set[str]:
+    """Ids superseded by the decisions known to precede ``gate``; a later
+    superseder never invalidates it."""
+    established = {
+        revision.record["decision_id"]
+        for revision in history.revisions[: slot_number(report_work)]
+    }
+    established.update(released)
+    established.update(_established_by_gates(history, gates, slot_number(gate)))
     return _lineage(established, _supersession_edges(history))
 
 

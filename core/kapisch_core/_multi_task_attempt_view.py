@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._multi_task_attempts import RESULT_STATUSES
-from ._multi_task_store import Stored, TaskRecords
+from ._multi_task_store import Attempt, Stored, TaskRecords
 from ._protocol_formats import is_sha256_digest
 from ._task_artifacts import _REF, ContractError
 
@@ -84,6 +84,12 @@ def reported_count(entry: dict[str, Any]) -> int:
     if entry.get("status") == "not_started":
         return 0
     return len(entry.get("earlier_attempts", [])) + 1
+
+
+def reported_attempt(reported: dict[str, Any], records: TaskRecords) -> Attempt | None:
+    """The attempt a validated report entry describes, which may be behind the tip."""
+    count = reported_count(reported)
+    return records.attempts[count - 1] if 0 < count <= len(records.attempts) else None
 
 
 def valid_earlier_shape(entry: dict[str, Any]) -> bool:

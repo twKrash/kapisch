@@ -288,6 +288,7 @@ class PackageTests(unittest.TestCase):
                 ),
                 "aggregations/<n>.json": "record_aggregation",
                 "gates/<n>.json": "record_gate",
+                "reviews/<n>.json": "record_review_report",
                 "outcome.json": "publish_multi_task_outcome",
             },
         )
