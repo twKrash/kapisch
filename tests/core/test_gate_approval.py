@@ -1232,15 +1232,15 @@ class GateApprovalTests(unittest.TestCase):
         # intentional bundle changes require refreshing all three together.
         self.assertEqual(
             self.target.target,
-            "aed546fba8f865e978b64feacbf3f8b8e510a18a2e19726f4bc47ea529cccd24",
+            "29ea7df041d51e691781d3ee64488cc9d9ac23430aed85e413682167b2766a19",
         )
         self.assertEqual(
             ref["approval_id"],
-            "ga-54159a69a796d4f77a8b07560bfb5612b2455f6b9a8348904fc291e3c0a8acc7",
+            "ga-183538afdf1c66e3282e8774d7bcf811fc276a0849b721c555c4bc95b2d3cdfd",
         )
         self.assertEqual(
             ref["sha256"],
-            "20509e86cb8fb0565877dfe7a8146881ae90563f5281f72e823a023ed7482ac7",
+            "ac35eb94af9f613b96cbb58a9b9257c26a017241b3da55486f868e1d93dd9b6b",
         )
         record = load_gate_approval(self.repo, ref)
         artifact_ref = record["human_authority"]

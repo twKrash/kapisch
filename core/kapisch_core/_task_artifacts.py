@@ -17,6 +17,8 @@ _REF = re.compile(
 )
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_HEX = frozenset("0123456789abcdef")
 _RUN_ID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
@@ -95,6 +97,23 @@ def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, An
             raise ContractError(f"duplicate JSON object key: {key}")
         record[key] = value
     return record
+
+
+def _owned_json_copy(value: Any, error_message: str) -> Any:
+    """A plain-JSON copy of a caller's value: what is validated is what is kept.
+
+    Round-tripping the canonical bytes drops subclass behavior (an overridden
+    ``__eq__``), later mutation by the caller, and non-JSON values.
+    """
+    try:
+        return json.loads(
+            _serialize_json(value, error_message),
+            object_pairs_hook=_object_without_duplicate_keys,
+        )
+    except ContractError:
+        raise
+    except Exception as exc:  # caller mapping callbacks; not process control
+        raise ContractError(error_message) from exc
 
 
 def _load(
@@ -220,6 +239,10 @@ def _required_text(record: dict[str, Any], key: str, label: str) -> str:
 
 def _required_id(record: dict[str, Any], key: str, label: str) -> str:
     value = _required_text(record, key, label)
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", value):
+    if not _ID.fullmatch(value):
         raise ContractError(f"invalid {label}")
     return value
+
+
+def _is_commit(value: Any) -> bool:
+    return isinstance(value, str) and len(value) in (40, 64) and set(value) <= _HEX

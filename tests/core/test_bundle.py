@@ -1247,6 +1247,90 @@ class BundleTests(unittest.TestCase):
         ):
             self.assertIn(phrase, reviewer)
 
+    def test_task_first_review_policy_has_eight_lenses_and_evidence(self) -> None:
+        from kapisch_core.bundle import compile_bundle
+        from kapisch_core.review_report import REVIEW_LENSES
+
+        bundle = json.loads(compile_bundle(ROOT / "core"))
+        policy = bundle["policies"]["review"]["contract"]
+        reviewer = bundle["roles"]["reviewer"]["contract"]
+        for lens in REVIEW_LENSES:
+            self.assertIn(f"| `{lens}` |", policy)
+        for name in (
+            "semantic consistency and invariants",
+            "dependencies and traceability",
+            "authority and ownership",
+            "temporal and lifecycle consistency",
+            "proof obligations and evidence quality",
+            "executability, feasibility and simplicity",
+            "Decision Challenge",
+            "Mutation and Side-effect Justification",
+        ):
+            self.assertIn(name, policy)
+        for name in (
+            "review_report/1",
+            "kapisch_core.review_snapshot",
+            "working_tree_digest",
+            "independent_context",
+            "required_regression_coverage",
+            "verification_omitted",
+        ):
+            self.assertIn(name, reviewer)
+
+    def test_reviewer_report_contract_names_what_the_validator_accepts(
+        self,
+    ) -> None:
+        from kapisch_core import review_report as rules
+
+        reviewer = (ROOT / "core/contracts/roles/reviewer.md").read_text(
+            encoding="utf-8"
+        )
+        section = reviewer.split("## Task-first review report", 1)[1]
+        section = section.split("## Supplemental role contract", 1)[0]
+        for name in sorted(
+            rules._ROOT_FIELDS
+            | rules._FINDING_FIELDS
+            | rules._LENS_FIELDS
+            | rules._PROVENANCE_FIELDS
+            | rules._REVISION_FIELDS
+            | rules._ATTEMPT_FIELDS
+            | rules._ARTIFACTS_FIELDS
+            | rules._ARTIFACT_FIELDS
+            | set(rules._VERDICTS)
+            | set(rules._CONFIDENCES)
+            | set(rules._RESTRICTIONS)
+            | set(rules._READ_ONLY)
+        ):
+            with self.subTest(name=name):
+                self.assertRegex(section, rf"\b{name}\b")
+        for rule in (
+            f"`{rules._ID.pattern}`",
+            ".kapisch/runs/<uuid4>/tasks/<task_id>/results/<n>.json",
+            "no `review_report/1` exists for Git work",
+            "python -P -m kapisch_core.review_snapshot",
+            "both outputs must match and `head` must equal any requested head",
+            "`normative` marks a violation of a binding requirement",
+            "neither can be waived by exception or dispute",
+            "replaces steps 8 and 9",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, section)
+
+    def test_review_policy_maps_existing_risk_methods(self) -> None:
+        policy = (ROOT / "core/contracts/policy/review.md").read_text(encoding="utf-8")
+        mapping = policy.split("### Risk methods", 1)[1].split("###", 1)[0]
+        risk = (ROOT / "core/contracts/policy/risk.md").read_text(encoding="utf-8")
+        order = risk.split("Canonical order: ", 1)[1].split(". Record", 1)[0]
+        names = [name.strip("`") for name in order.split(", ")]
+        self.assertEqual(len(names), 14)
+        for name in names:
+            self.assertIn(f"`{name}`", mapping)
+
+    def test_task_first_review_is_evidence_not_approval(self) -> None:
+        policy = (ROOT / "core/contracts/policy/review.md").read_text(encoding="utf-8")
+        self.assertIn("evidence, never human approval", policy.lower())
+        self.assertIn("legacy integrated workflow", policy.lower())
+
     def test_external_methodology_is_limited_to_standalone_until_durably_bound(
         self,
     ) -> None:

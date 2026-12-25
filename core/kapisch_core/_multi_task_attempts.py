@@ -25,7 +25,7 @@ from ._multi_task_schema import (
 from ._multi_task_schema import OUTSIDE_TARGETS as _OUTSIDE_TARGETS
 from ._multi_task_store import Attempt, RunPaths, Stored, TaskRecords, slot_number
 from ._protocol_formats import is_capability_supported, is_sha256_digest
-from ._task_artifacts import _REF, ContractError, _required_id
+from ._task_artifacts import _REF, ContractError, _is_commit, _required_id
 from ._task_governing_inputs import merge_governing_inputs
 
 RESULT_STATUSES = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -80,7 +80,6 @@ _RESULT_FIELDS = frozenset(
     }
 )
 _RESULT_FIELDS_WRITE = _RESULT_FIELDS | {"outputs"}
-_COMMIT = frozenset("0123456789abcdef")
 _ATTEMPT_ID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
@@ -92,10 +91,6 @@ _Index = dict[tuple[str, str], Stored]  # (ref, digest) -> WorkOrder revision
 def new_attempt_id() -> str:
     """A time-ordered UUIDv7, so attempt identities sort by creation."""
     return str(uuid.uuid7())
-
-
-def _is_commit(value: Any) -> bool:
-    return isinstance(value, str) and len(value) in (40, 64) and set(value) <= _COMMIT
 
 
 def _is_slot(value: Any, slot: int) -> bool:

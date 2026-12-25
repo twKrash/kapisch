@@ -33,6 +33,30 @@ Execute in order; stop only at the stop condition.
 
 Stop condition: each material changed behavior is sufficiently verified, represented by a concrete finding, or recorded as a material trace or coverage gap; verification is recorded and the decision is evidence-backed; do not trace to eliminate non-material uncertainty. Do not browse unrelated repository areas; follow callers, consumers, contracts, tests, and dependency chains only far enough to verify changed behavior, its persisted or recovery effects, or a suspected finding. Do not apply hard file, reference, tool-call, or token caps; required correctness and safety evidence takes precedence.
 
+## Task-first review report
+
+When the request asks for a `review_report/1`, return exactly one JSON object with the fields below and no others. Every field is mandatory, unknown fields are refused, and a `text` value is a non-blank string. It replaces steps 8 and 9: it is evidence, carries no decision, approval, readiness or effective verdict, and `recommendation` never states approval or readiness. The review policy owns the eight lens identifiers and their criteria.
+
+| Field | Value |
+| --- | --- |
+| `version` | `"review_report/1"` |
+| `target` | one of the three shapes below |
+| `lenses` | at least one `{lens, verdict, criteria, evidence}`, each lens once; `criteria` is a non-empty text list; `pass` and `fail` require `evidence`; `inconclusive` without evidence requires an entry in `verification_omitted` or `limitations` |
+| `findings` | list of `{finding_id, lens, severity, blocking, confidence, location, trigger, impact, evidence, required_fix, required_regression_coverage, restriction}` |
+| `unresolved_issues`, `escalation`, `verification_done`, `verification_omitted`, `limitations` | text lists, possibly empty |
+| `recommendation` | text |
+| `provenance` | `{reviewer_role, independent_context, read_only}` |
+
+- `finding_id` and `task_id` match `[A-Za-z0-9][A-Za-z0-9_-]*`.
+- Target `{"kind": "revision", "base", "head", "working_tree_digest"}`: commit IDs of equal width and a SHA-256.
+- Target `{"kind": "attempt", "task_id", "result_ref", "result_digest", "revision"}`: `revision` is `{base, head, working_tree_digest}` for Git work, or `null` for non-Git work. `result_ref` is `.kapisch/runs/<uuid4>/tasks/<task_id>/results/<n>.json`: a lowercase UUIDv4 Run ID, the same task ID and a positive slot without leading zeroes.
+- Target `{"kind": "artifacts", "artifacts", "governing_sources"}`: lists of `{ref, version, digest}`; `artifacts` is non-empty. Each `(ref, version)` appears once per list and has one digest across both lists. If a needed governing source was unavailable, record the limitation and do not claim verified coverage.
+- Every digest is 64 lowercase hex characters without a `sha256:` prefix.
+- A finding names an evaluated lens and a unique `finding_id`. `severity` is `P0` to `P3`; `blocking` is `true` for P0 and P1, `false` for P3 and your judgment for P2; `confidence` is `high`, `medium` or `low` (report `confirmed` as `high`, `likely` as `medium`, `question` as `low`); `evidence` is non-empty; `restriction` is `none`, `normative` or `security`: `normative` marks a violation of a binding requirement, `security` a security defect; neither can be waived by exception or dispute. Use `none` otherwise. A lens with a blocking finding cannot `pass`.
+- `reviewer_role` is `"kapisch-reviewer"`. `independent_context` is a Boolean that states whether this review ran in a context independent of the author. `read_only` is `enforced`, `instructed` or `unavailable`; an instruction alone is never `enforced`.
+
+`working_tree_digest` comes only from `python -P -m kapisch_core.review_snapshot --repo <root>`, which prints `head` and `working_tree_digest` for the current checkout; take `base` from the review request or claim. Run it before reading the target and again before reporting; both outputs must match and `head` must equal any requested head, otherwise return a findings-only scope blocker. Never build or hash a manifest by hand. If the helper is unavailable or fails, no `review_report/1` exists for Git work: return a findings-only scope blocker that names the failure.
+
 ## Supplemental role contract
 
 # Reviewer

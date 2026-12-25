@@ -7,7 +7,6 @@ no sibling. Callers hold the Run lock (``locked``) around every ``publish``.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,7 +18,7 @@ from ._locking import _locked
 from ._task_artifacts import (
     ContractError,
     _load_with_digest,
-    _object_without_duplicate_keys,
+    _owned_json_copy,
     _required_id,
     _serialize_json,
 )
@@ -101,21 +100,14 @@ def require_object(value: Any) -> dict[str, Any]:
 
 
 def owned_json(value: Any) -> dict[str, Any]:
-    """A plain-JSON copy of a public input: what is validated is what is published.
-
-    Round-tripping the canonical bytes drops subclass behavior (an overridden
-    ``__eq__``), later mutation by the caller, and non-JSON values.
-    """
+    """A plain-JSON copy of a public input: what is validated is what is published."""
     try:
         record = require_object(value)
-        return json.loads(
-            _serialize_json(record, SERIALIZE_FAILED),
-            object_pairs_hook=_object_without_duplicate_keys,
-        )
     except ContractError:
         raise
-    except Exception as exc:  # caller mapping callbacks; not process control
+    except Exception as exc:  # a hostile __class__ property; not process control
         raise ContractError(SERIALIZE_FAILED) from exc
+    return _owned_json_copy(record, SERIALIZE_FAILED)
 
 
 def owned_json_outcome(
