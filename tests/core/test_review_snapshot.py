@@ -121,9 +121,13 @@ class SnapshotTests(unittest.TestCase):
     def test_module_entry_point_returns_the_command_status(self) -> None:
         plain = self.tmp / "plain"
         plain.mkdir()
+        # The documented -P form keeps the reviewed tree off sys.path.
+        (self.repo / "argparse.py").write_text("raise SystemExit(3)\n")
+        command = [sys.executable, "-P", "-m", "kapisch_core.review_snapshot"]
         for repo, status in ((self.repo, 0), (plain, 1)):
             done = subprocess.run(
-                [sys.executable, "-m", "kapisch_core.review_snapshot", "--repo", repo],
+                [*command, "--repo", repo],
+                cwd=self.repo,
                 capture_output=True,
                 text=True,
                 env=os.environ | {"PYTHONPATH": str(ROOT / "core")},

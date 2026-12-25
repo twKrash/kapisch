@@ -286,6 +286,15 @@ class SemanticTests(_Cases):
         report["findings"] = [finding(blocking=False)]
         self.assertIsNone(validate_review_report(report))
 
+    def test_blocking_finding_is_judged_per_lens(self) -> None:
+        report = fake_report(revision_target(), verdict="fail")
+        other = fake_report(revision_target(), lens="code_quality")
+        report["lenses"] += other["lenses"]
+        report["findings"] = [finding()]
+        self.assertIsNone(validate_review_report(report))
+        report["findings"] = [finding(lens="code_quality")]
+        self.refused(report, "inconsistent review verdict")
+
     def test_failure_without_blockers_is_preserved(self) -> None:
         report = fake_report(revision_target(), verdict="fail")
         self.assertIn(b'"verdict":"fail"', review_report_bytes(report))

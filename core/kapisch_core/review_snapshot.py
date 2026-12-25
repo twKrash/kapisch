@@ -35,7 +35,7 @@ def snapshot(repo: Path) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m kapisch_core.review_snapshot")
+    parser = argparse.ArgumentParser(prog="python -P -m kapisch_core.review_snapshot")
     parser.add_argument("--repo", type=Path, required=True)
     repo = parser.parse_args(argv).repo
     try:

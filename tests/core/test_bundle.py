@@ -1307,6 +1307,10 @@ class BundleTests(unittest.TestCase):
             f"`{rules._ID.pattern}`",
             ".kapisch/runs/<uuid4>/tasks/<task_id>/results/<n>.json",
             "no `review_report/1` exists for Git work",
+            "python -P -m kapisch_core.review_snapshot",
+            "both outputs must match and `head` must equal any requested head",
+            "`normative` marks a violation of a binding requirement",
+            "neither can be waived by exception or dispute",
             "replaces steps 8 and 9",
         ):
             with self.subTest(rule=rule):

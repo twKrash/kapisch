@@ -11,8 +11,10 @@ from typing import Any
 
 from ._task_artifacts import (
     _DIGEST,
+    _ID,
     _RUN_ID,
     ContractError,
+    _is_commit,
     _owned_json_copy,
     _serialize_json,
 )
@@ -39,8 +41,6 @@ INVALID_REVIEW_FINDING = "invalid review finding"
 INCONSISTENT_REVIEW_VERDICT = "inconsistent review verdict"
 INVALID_REVIEW_PROVENANCE = "invalid review provenance"
 
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _RESULT_REF = re.compile(
     r"\.kapisch/runs/([^/]+)/tasks/([^/]+)/results/[1-9][0-9]*\.json"
 )
@@ -245,8 +245,8 @@ def _validate_revision(value: Any) -> None:
     revision = _closed(value, _REVISION_FIELDS, INVALID_REVIEW_TARGET)
     base, head = revision["base"], revision["head"]
     _require(
-        _matches(_COMMIT, base)
-        and _matches(_COMMIT, head)
+        _is_commit(base)
+        and _is_commit(head)
         and len(base) == len(head)
         and _matches(_DIGEST, revision["working_tree_digest"]),
         INVALID_REVIEW_TARGET,
