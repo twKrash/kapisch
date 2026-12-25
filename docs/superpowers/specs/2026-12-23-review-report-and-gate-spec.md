@@ -322,7 +322,7 @@ Publication:
 
 A report may describe a historical stored result, an unsuccessful attempt, an unrequired lens or a non-independent review. Such evidence is not automatically eligible. A report for another result cannot supersede the review of this result.
 
-An explicit second call is another report, even if its content is identical. A caller recovering an ambiguous publication must inspect persisted records rather than blindly append. A closed Run refuses publication, including identical content.
+A call whose bytes match the current report on that result for every lens it names returns the existing slot and writes nothing, so a caller recovering an ambiguous publication may resubmit. Once a later report on one of those lenses exists, the same bytes are a new report. A closed Run refuses publication, including identical content.
 
 ### 5.2 Storage and loading
 
@@ -440,7 +440,7 @@ Use the existing lineage algorithm. A superseder known to precede a transition i
 
 Completion `decision_set` remains the current, sorted, complete set of decision IDs and digests. Historical completion validation must include every review disposition and remediation decision its gate and accounted attempts consumed, and their supersession closure, in addition to existing requirements. No new decision-set format.
 
-`multi_task` exports `review_decision_request` so a coordinator obtains the exact `subject`, `scope` and `answer` text instead of reconstructing it.
+`multi_task` exports `review_decision_request` so a coordinator obtains the exact `subject`, `scope` and `answer` text instead of reconstructing it. It also exports `load_review_report`, which returns the stored report a `{ref, digest}` binding names, and `multi_task_status` lists those bindings per required lens as `review_evidence`, so a restarted coordinator needs no file reading or hashing of its own.
 
 ## 7. Gate format and evaluation
 
@@ -712,7 +712,7 @@ Recovery retains the first-matching-row approach in `_multi_task_recovery.py:68â
 | Usable review evidence needs an accepting or replacement gate | false | `review_gate_required` | existing `publish_gate` or `publish_report_and_gate` selection |
 | Accepted, current result with no pending review work | false | `not_retryable` | null |
 
-A rejected lens has an independent `fail` that no current exception or dispute settles; for a result with scope violations an independent `inconclusive` counts too.
+A rejected lens is one whose latest report is an independent `fail` that no current exception or dispute settles. An independent `inconclusive` counts too when an earlier report on the same result and lens failed, or when the result has scope violations, because no gate accepts that result.
 
 For several lenses, use any required non-pass with a usable exact remediation direction to establish a possible retry; the actual request must still identify the chosen report and decision. A missing review alone is not remediation authority. Prefer reviewing/recording a valid accepting gate over recommending a fix when the gate already lawfully accepts the unchanged result. A disposition is not itself a direction to fix it.
 
@@ -725,7 +725,7 @@ Update the producer table in `core/contracts/task-first.md` with these entries a
 | Durable fact | Sole producer | Earlier authority / consumers |
 |---|---|---|
 | Task `review` | Coordinator's approved WorkOrder revision producer | Approval and task schema; frozen by first claim; consumed by gate, retry and replay |
-| Original review target, verdicts, findings, verification and provenance | Reviewer | Existing result and reviewed revision or standalone targets; supplied to the core |
+| Original review target, verdicts, findings, verification and provenance | Reviewer; `provenance` values are stated by the host adapter in the invocation | Existing result and reviewed revision or standalone targets; supplied to the core |
 | Review path, slot, immutable bytes and stored digest | `record_review_report` | Existing attempt result; consumed by review decisions, gates and remediation claims |
 | Human direction, continuation exception, override or dispute | Human, recorded through `publish_multi_task_decision` | Previously stored report(s); consumed by exact gate/claim binding |
 | Gate review citations | Coordinator through `record_gate` | Existing aggregation, result, reviews and decisions; consumed by claim and completion validation |

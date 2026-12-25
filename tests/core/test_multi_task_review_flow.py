@@ -11,6 +11,7 @@ from kapisch_core._task_artifacts import ContractError
 from multi_task_fixtures import CAPABILITIES, task, write_json
 from multi_task_review_fixtures import (
     ReviewCase,
+    binding,
     citation,
     requirement,
     reviewed_entry,
@@ -387,7 +388,8 @@ class RecoveryTests(FlowCase):
         self.direction("r1", "review_exception", excepted, LENS, finding_ids=["F1"])
         for verdict, step in (
             ("fail", ("review_remediation_required", "reassess_or_decide")),
-            ("inconclusive", ("review_missing", "record_review_report")),
+            # An inconclusive report does not settle that failure.
+            ("inconclusive", ("review_remediation_required", "reassess_or_decide")),
         ):
             with self.subTest(verdict=verdict):
                 self.review(result, lens=OTHER, verdict=verdict)
@@ -406,6 +408,86 @@ class RecoveryTests(FlowCase):
         state = self.status()["tasks"]["a"]
         self.assertTrue(state["retry_eligible"])
         self.assertEqual(state["next_action"], "retry_task")
+
+    def test_a_restarted_coordinator_can_cite_from_status_alone(self) -> None:
+        self.reviewed_graph()
+        result = self.run_task("a")
+
+        def evidence() -> list[dict[str, Any]]:
+            return self.fresh_status()["tasks"]["a"]["review_evidence"]
+
+        self.assertEqual(evidence(), [{"lens": LENS, "decisions": []}])
+        failed = self.review(result, verdict="fail")
+        report = self.review(result)
+        entry = evidence()[0]
+        self.assertEqual(
+            (entry["report"], entry["failed_report"]),
+            (binding(report), binding(failed)),
+        )
+        loaded = [
+            self.api("load_review_report", entry[key])
+            for key in ("report", "failed_report")
+        ]
+        self.assertEqual(loaded, [report, failed])
+        override = self.direction(
+            "r1",
+            "review_override",
+            loaded[0],
+            LENS,
+            failed_report=loaded[1],
+            reason="ok",
+        )
+        listed = evidence()[0]["decisions"][0]
+        self.assertEqual(
+            (listed["decision_type"], listed["ref"], listed["report"]),
+            ("review_override", override.ref, binding(report)),
+        )
+        self.assertEqual(listed["scope"]["failed_report"], binding(failed))
+        with self.assertRaisesRegex(
+            ContractError, "^review report is not in this Run$"
+        ):
+            self.api("load_review_report", {**binding(report), "digest": "0" * 64})
+
+    def test_status_keeps_a_direction_made_on_an_older_report(self) -> None:
+        self.reviewed_graph()
+        result = self.run_task("a")
+        failed = self.review(result, verdict="fail")
+        self.direction("r1", "review_remediation", failed, LENS)
+        self.review(result, verdict="inconclusive")
+        listed = self.fresh_status()["tasks"]["a"]["review_evidence"][0]["decisions"][0]
+        self.assertEqual(listed["report"], binding(failed))
+        stored = binding(self.stored("decisions/r1.json"))
+        self.assertEqual({key: listed[key] for key in stored}, stored)
+        self.retry_reviewed(
+            "a",
+            result,
+            self.api("load_review_report", listed["report"]),
+            self.stored("decisions/r1.json"),
+            workspace_id="ws-a",
+        )
+
+    def test_re_review_releases_a_claimed_dependent_without_removal(self) -> None:
+        self.reviewed_graph()
+        self.accept_a()
+        self.run_task("b")
+        failed = self.fail_a()
+        passed = self.review(self.results["a"])
+        override = self.direction(
+            "r1", "review_override", passed, LENS, failed_report=failed, reason="ok"
+        )
+        self.gate("a", "b", cited=(citation(LENS, passed, override=override),))
+        self.assertIn("c", self.status()["ready"])
+
+    def test_inconclusive_after_a_failure_still_asks_a_human(self) -> None:
+        self.reviewed_graph()
+        result = self.run_task("a")
+        self.review(result, verdict="fail")
+        self.review(result, verdict="inconclusive")
+        rejected = f"required review failed: a: {LENS}"
+        self.assertEqual(
+            self.recovery(),
+            ("review_remediation_required", "reassess_or_decide", [rejected]),
+        )
 
     def test_non_independent_failure_asks_for_a_re_review(self) -> None:
         self.reviewed_graph()

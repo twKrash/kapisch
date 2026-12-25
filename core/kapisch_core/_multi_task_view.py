@@ -22,6 +22,7 @@ from ._multi_task_status import (
     readiness_reasons,
     report_is_current,
     task_review_blockers,
+    task_review_evidence,
 )
 from ._multi_task_store import TaskRecords, check_run_root, locked, slot_number
 
@@ -82,6 +83,7 @@ def _derive_status(snap: Snapshot) -> dict[str, Any]:
         }
         if blockers is not None:
             tasks[task_id]["review_blockers"] = review_text(task_id, blockers)
+            tasks[task_id]["review_evidence"] = task_review_evidence(snap, task_id)
     report, gate = snap.latest_report, snap.latest_gate
     return {
         "tasks": tasks,
