@@ -14,13 +14,13 @@ from ._multi_task_attempts import claimed_task
 from ._multi_task_carry_forward import check_entry
 from ._multi_task_effects import UNRESOLVED_EFFECT
 from ._multi_task_records import open_run
+from ._multi_task_report_check import require_report_attempts
 from ._multi_task_review_gate import check_entry_reviews
 from ._multi_task_schema import valid_gate_issue
 from ._multi_task_snapshot import (
     Snapshot,
     ever_task_ids,
     load_snapshot,
-    require_report_attempts,
     valid_gate_task_shape,
 )
 from ._multi_task_status import (
@@ -84,6 +84,7 @@ def _check_eligible(
         or result.record["status"] != "succeeded"
     ):
         raise ContractError(NOT_SUCCEEDED)
+    assert tip is not None  # only a tip has a result
     given = (entry["accepted_result_ref"], entry["accepted_result_digest"])
     if reported_attempt(reported, records) != tip or given != (
         result.ref,
@@ -130,7 +131,7 @@ def _check_tasks(snap: Snapshot, tasks: list[Any], report: Stored) -> None:
         _check_task_shape(entry, set(reported))
         if entry["eligibility"] == "eligible":
             _check_eligible(snap, entry, reported[entry["task_id"]])
-        check_entry(entry, report, snap.history)
+        check_entry(entry, report, snap.history, len(snap.history.reviews))
     ids = [entry["task_id"] for entry in tasks]
     if len(ids) != len(set(ids)) or set(ids) != set(reported):
         raise ContractError(GATE_COVERAGE)

@@ -163,9 +163,12 @@ def flow_reasons(
     )
 
 
-def task_review_blockers(snap: Snapshot, task_id: str) -> list[tuple[str, str]] | None:
+def task_review_blockers(
+    snap: Snapshot, task_id: str, *, new_gate: bool = False
+) -> list[tuple[str, str]] | None:
     """``(lens, blocker)`` for a succeeded result its task requires review of;
-    ``None`` when there is nothing to review."""
+    ``None`` when there is nothing to review. ``new_gate`` ignores what the
+    latest gate cited, so the answer is what the next gate would find."""
     tip = snap.history.tasks.get(task_id, TaskRecords()).tip
     result = latest_result(snap.history, task_id)
     if tip is None or result is None:
@@ -175,7 +178,7 @@ def task_review_blockers(snap: Snapshot, task_id: str) -> list[tuple[str, str]] 
         return None
     return lens_blockers(
         snap.history,
-        snap.latest_gate,
+        None if new_gate else snap.latest_gate,
         task_id,
         requirement,
         result,

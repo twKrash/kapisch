@@ -318,6 +318,7 @@ class MalformedReportTests(ReviewCase):
 class RecoveryTests(FlowCase):
     def recovery(self) -> tuple[Any, ...]:
         state = self.status()["tasks"]["a"]
+        self.assertFalse(state["retry_eligible"])
         return state["retry_blocker"], state["next_action"], state["review_blockers"]
 
     def test_succeeded_reviewed_task_names_its_next_review_step(self) -> None:
@@ -350,7 +351,10 @@ class RecoveryTests(FlowCase):
         result = self.run_task("a")
         failed = self.review(result, verdict="fail", findings=[finding()])
         rejected = f"required review failed: a: {LENS}"
-        self.assertEqual(self.recovery(), ("not_retryable", None, [rejected]))
+        self.assertEqual(
+            self.recovery(),
+            ("review_remediation_required", "reassess_or_decide", [rejected]),
+        )
         self.direction("r1", "review_exception", failed, LENS, finding_ids=["F1"])
         self.assertEqual(
             self.recovery(),
@@ -366,7 +370,7 @@ class RecoveryTests(FlowCase):
         self.direction(
             "r1", "review_dispute", failed, LENS, finding_ids=["F1"], **scope
         )
-        self.assertEqual(self.recovery()[0], "not_retryable")
+        self.assertEqual(self.recovery()[0], "review_remediation_required")
         self.direction(
             "r2", "review_dispute", failed, LENS, finding_ids=["F2"], **scope
         )
@@ -384,7 +388,10 @@ class RecoveryTests(FlowCase):
         for verdict in ("fail", "inconclusive"):
             with self.subTest(verdict=verdict):
                 self.review(result, lens=OTHER, verdict=verdict)
-                self.assertEqual(self.recovery()[:2], ("not_retryable", None))
+                self.assertEqual(
+                    self.recovery()[:2],
+                    ("review_remediation_required", "reassess_or_decide"),
+                )
 
     def test_dispute_overlapping_an_exception_still_asks_for_a_gate(self) -> None:
         self.reviewed_graph("blocking_p2")
@@ -413,14 +420,17 @@ class RecoveryTests(FlowCase):
             }
         ]
         self.api("publish_multi_task_decision", record)
-        self.assertEqual(self.recovery()[0], "not_retryable")
+        state = self.status()["tasks"]["a"]
+        self.assertEqual(
+            (state["retry_eligible"], state["next_action"]), (True, "retry_task")
+        )
 
     def test_exception_without_permission_asks_for_no_gate(self) -> None:
         self.reviewed_graph()
         result = self.run_task("a")
         failed = self.review(result, verdict="fail", findings=[finding()])
         self.direction("r1", "review_exception", failed, LENS, finding_ids=["F1"])
-        self.assertEqual(self.recovery()[0], "not_retryable")
+        self.assertEqual(self.recovery()[0], "review_remediation_required")
 
     def test_dispute_and_exception_together_ask_for_a_gate(self) -> None:
         self.reviewed_graph("blocking_p2")
@@ -430,7 +440,7 @@ class RecoveryTests(FlowCase):
         self.direction(
             "r1", "review_dispute", failed, LENS, finding_ids=["F1"], reason="no"
         )
-        self.assertEqual(self.recovery()[0], "not_retryable")
+        self.assertEqual(self.recovery()[0], "review_remediation_required")
         self.direction("r2", "review_exception", failed, LENS, finding_ids=["F2"])
         self.assertEqual(self.recovery()[0], "review_gate_required")
 

@@ -38,7 +38,8 @@ def validate_stored_review(review: Stored, tasks: dict[str, TaskRecords]) -> Non
     attempt = _reviewed_attempt(target, tasks)
     if attempt is None:
         raise ContractError(REVIEW_RESULT_MISMATCH)
-    if target["revision"]["base"] != attempt.claim.record["base_commit"]:
+    revision = target["revision"]
+    if revision is None or revision["base"] != attempt.claim.record["base_commit"]:
         raise ContractError(REVIEW_REVISION_MISMATCH)
     # A claim precedes every report on its own result.
     if attempt.claim.record.get("review_seq", 0) >= slot_number(review):

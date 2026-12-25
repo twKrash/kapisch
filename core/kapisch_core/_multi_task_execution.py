@@ -20,6 +20,7 @@ from ._multi_task_attempts import (
     inputs_compatible,
     new_attempt_id,
     require_valid_result,
+    valid_remediation,
     valid_report,
     workspace_conflicts,
 )
@@ -33,6 +34,11 @@ from ._multi_task_outputs import (
     workspace_outputs,
 )
 from ._multi_task_records import open_run
+from ._multi_task_review_flow import (
+    REVIEW_DEPENDENT_CLAIMED,
+    check_remediation,
+    dependent_claimed,
+)
 from ._multi_task_schema import _LOCAL_EXECUTION_ONLY, task_entries
 from ._multi_task_snapshot import Snapshot, head_tasks, load_snapshot
 from ._multi_task_store import (
@@ -44,6 +50,7 @@ from ._multi_task_store import (
     owned_json_outcome,
     publish,
 )
+from ._review_decisions import INVALID_REVIEW_DECISION
 from ._task_artifacts import ContractError, _required_id
 from ._task_governing_inputs import _git, _validate_governing_inputs
 from ._task_roots import _validated_roots
@@ -86,6 +93,7 @@ class _Expected:
     workorder_digest: Any
     result_ref: Any
     result_digest: Any
+    remediation: dict[str, Any] | None
 
 
 def _names(stored: Stored | None, ref: Any, digest: Any) -> bool:
@@ -114,11 +122,29 @@ def _prior_attempt(snap: Snapshot, task_id: str, expected: _Expected) -> Attempt
         raise ContractError(EXPECTED_RESULT)
     if _multi_task_status.open_effects(snap, tip):
         raise ContractError(f"{_multi_task_effects.UNRESOLVED_EFFECT}: {task_id}")
-    if tip.result.record["status"] not in RETRYABLE_STATUSES:
+    status = tip.result.record["status"]
+    if status == "succeeded" and expected.remediation is not None:
+        _check_direction(snap, task_id, tip, expected.remediation)
+    elif status not in RETRYABLE_STATUSES:
         raise ContractError(f"{_multi_task_attempts.NOT_RETRYABLE}: {task_id}")
+    elif expected.remediation is not None:
+        raise ContractError(f"{INVALID_REVIEW_DECISION}: {task_id}")
     if len(records.attempts) >= MAX_ATTEMPTS:
         raise ContractError(f"{_multi_task_attempts.ATTEMPT_LIMIT}: {task_id}")
     return tip
+
+
+def _check_direction(
+    snap: Snapshot, task_id: str, tip: Attempt, request: dict[str, Any]
+) -> None:
+    """A succeeded result is retried only as a human directed for a rejected review."""
+    if not valid_remediation(request):
+        raise ContractError(INVALID_REVIEW_DECISION)
+    through = len(snap.history.reviews)
+    superseded = _multi_task_status.current_superseded(snap)
+    check_remediation(snap.history, tip, request, through, superseded)
+    if dependent_claimed(snap.history, task_id):
+        raise ContractError(f"{REVIEW_DEPENDENT_CLAIMED}: {task_id}")
 
 
 def _check_retry_authority(snap: Snapshot, task_id: str, tip: Attempt) -> None:
@@ -250,6 +276,7 @@ def _publish_claim(
     with open_for_write(run):
         snap = load_snapshot(run)
         prior = _admit(snap, task_id, expected)
+        fix = None if expected is None else expected.remediation
         assert (
             snap.head is not None
         )  # readiness refuses a task without a head WorkOrder
@@ -264,6 +291,8 @@ def _publish_claim(
             "capabilities": capabilities,
         }
         claim = _claim_record(run, snap, task, facts, prior)
+        if fix is not None:  # admission validated it
+            claim["review_remediation"] = fix
         return publish(run, f"tasks/{task_id}/claims/{slot}.json", claim)
 
 
@@ -294,18 +323,29 @@ def retry_task(
     expected_result_digest: str,
     expected_workorder_ref: str,
     expected_workorder_digest: str,
+    review_remediation: dict[str, Any] | None = None,
 ) -> Stored:
     """Start the next attempt after a failed or interrupted one, or publish nothing.
+
+    A succeeded attempt is followed only with ``review_remediation``: the lens, the
+    non-pass report and the human's direction to fix it, each bound exactly.
 
     The request names the result it follows and the head WorkOrder; anything else is
     refused. Publication is not idempotent: after a lost response, read the Run to find
     the claim instead of asking again, and never relaunch the worker for it.
     """
+    # Owned like the capabilities: a value that cannot be owned fails the shape check.
+    if review_remediation is not None:
+        try:
+            review_remediation = owned_json(review_remediation)
+        except ContractError:
+            review_remediation = {}
     expected = _Expected(
         expected_workorder_ref,
         expected_workorder_digest,
         expected_result_ref,
         expected_result_digest,
+        review_remediation,
     )
     return _publish_claim(
         state_root, run_ref, task_id, source_root, workspace_id, capabilities, expected

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from kapisch_core import multi_task
-from multi_task_fixtures import MultiTaskCase, gate_task, task
+from multi_task_fixtures import CAPABILITIES, MultiTaskCase, gate_task, task
 from review_report_fixtures import attempt_target, fake_report
 
 
@@ -67,6 +67,42 @@ class ReviewCase(MultiTaskCase):
         return self.api(
             "publish_multi_task_decision", self.direction_record(*args, **scope)
         )
+
+    def head_work(self) -> Any:
+        paths = (self.run_dir / "workorders").glob("*.json")
+        head = max(paths, key=lambda path: int(path.stem))
+        return self.stored(f"workorders/{head.name}")
+
+    def retry(self, task_id: str, result: Any, **fields: Any) -> Any:
+        work = self.head_work()
+        fields.setdefault("workspace_id", "ws-1")
+        fields.setdefault("capabilities", CAPABILITIES)
+        return self.api(
+            "retry_task",
+            task_id,
+            expected_result_ref=result.ref,
+            expected_result_digest=result.digest,
+            expected_workorder_ref=work.ref,
+            expected_workorder_digest=work.digest,
+            **fields,
+        )
+
+    def retry_reviewed(
+        self,
+        task_id: str,
+        result: Any,
+        report: Any,
+        decision: Any,
+        *,
+        lens: str = "testing_verification",
+        **fields: Any,
+    ) -> Any:
+        request = {
+            "lens": lens,
+            "report": binding(report),
+            "decision": binding(decision),
+        }
+        return self.retry(task_id, result, review_remediation=request, **fields)
 
 
 def citation(lens: str, report: Any, **decisions: Any) -> dict[str, Any]:

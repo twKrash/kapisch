@@ -19,6 +19,7 @@ LAYERS = (
     "_multi_task_observation",
     "_multi_task_authority",
     "_multi_task_attempt_view",
+    "_multi_task_report_check",
     "_multi_task_carry_forward",
     "_multi_task_supersession",
     "_multi_task_snapshot",

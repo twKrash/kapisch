@@ -168,6 +168,8 @@ class PublicationTests(ReviewCase):
         report = self.report_for(self.result)
         revision = report["target"].pop("revision")
         self.refuses(report, "invalid review target")
+        report["target"]["revision"] = None
+        self.refuses(report, "review revision does not match the claimed baseline")
         report["target"] = {"kind": "revision", **revision}
         self.refuses(report, "review does not bind a stored attempt result")
 
@@ -195,6 +197,11 @@ class PublicationTests(ReviewCase):
         record["target"]["result_digest"] = "0" * 64
         path.write_text(json.dumps(record), encoding="utf-8")
         with self.assertRaisesRegex(ContractError, "stored attempt result"):
+            self.status()
+        record = dict(stored.record)
+        record["target"] = {**record["target"], "revision": None}
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaisesRegex(ContractError, "claimed baseline"):
             self.status()
         self.assertNotEqual(stored.record, record)
 

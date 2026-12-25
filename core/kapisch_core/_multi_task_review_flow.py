@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._multi_task_attempts import claimed_task
 from ._multi_task_records import History
 from ._multi_task_review_gate import (
     REVIEW_DECISION_STALE,
@@ -24,9 +25,17 @@ from ._multi_task_review_gate import (
 )
 from ._multi_task_reviews import latest_review, lens_verdict, review_sequence
 from ._multi_task_schema import task_entries, task_lineage
-from ._multi_task_store import Stored, TaskRecords, slot_number
+from ._multi_task_store import Attempt, Stored, TaskRecords, slot_number
+from ._review_decisions import _binding, review_decision_request
+from ._task_artifacts import ContractError
+from .review_report import REVIEW_LENSES
 
 REVIEW_GATE_REQUIRED = "a new review gate is required"
+REVIEW_REMEDIATION_REQUIRED = "review remediation direction is required"
+REVIEW_DEPENDENT_CLAIMED = "a dependent of the rejected result is already claimed"
+
+_DIRECTION = "review_remediation"
+_NONPASS = ("fail", "inconclusive")
 
 
 def _accepted(
@@ -139,6 +148,91 @@ def latest_result(history: History, task_id: str) -> Stored | None:
     if result is None or result.record["status"] != "succeeded":
         return None
     return result
+
+
+def rejects(history: History, result: Stored, lenses: list[str], through: int) -> bool:
+    """Whether any report in the prefix is a non-pass of ``result`` on a lens."""
+    return any(
+        lens_verdict(review, result, lens) in _NONPASS
+        for review in history.reviews[:through]
+        for lens in lenses
+    )
+
+
+def _directs(
+    history: History,
+    predecessor: Attempt,
+    request: dict[str, Any],
+    through: int,
+    superseded: set[str],
+) -> bool:
+    """Whether ``request`` names a required lens, a non-pass report of the result
+    on it and the current human direction to fix exactly that."""
+    result, lens = predecessor.result, request["lens"]
+    requirement = claimed_task(history.revisions, predecessor.claim).get("review")
+    report = next(
+        (r for r in history.reviews[:through] if _binding(r) == request["report"]),
+        None,
+    )
+    record = history.decisions.get(request["decision"]["ref"])
+    if (
+        result is None
+        or requirement is None
+        or lens not in requirement["lenses"]
+        or report is None
+        or lens_verdict(report, result, lens) not in _NONPASS
+        or record is None
+        or record.digest != request["decision"]["digest"]
+        or record.decision["decision_type"] != _DIRECTION
+        or record.decision["decision_id"] in superseded
+    ):
+        return False
+    asked = review_decision_request(_DIRECTION, report, lens)
+    return all(record.decision[key] == value for key, value in asked.items())
+
+
+def check_remediation(
+    history: History,
+    predecessor: Attempt,
+    request: dict[str, Any],
+    through: int,
+    superseded: set[str],
+) -> None:
+    if not _directs(history, predecessor, request, through, superseded):
+        task_id = predecessor.claim.record["task_id"]
+        raise ContractError(
+            f"{REVIEW_REMEDIATION_REQUIRED}: {task_id}: {request['lens']}"
+        )
+
+
+def directed_fix(history: History, predecessor: Attempt, superseded: set[str]) -> bool:
+    """Whether some stored report and direction would admit a remediation."""
+    return any(
+        _directs(
+            history,
+            predecessor,
+            {
+                "lens": lens,
+                "report": _binding(report),
+                "decision": {"ref": ref, "digest": record.digest},
+            },
+            len(history.reviews),
+            superseded,
+        )
+        for ref, record in history.decisions.items()
+        if record.decision["decision_type"] == _DIRECTION
+        for report in history.reviews
+        for lens in REVIEW_LENSES
+    )
+
+
+def dependent_claimed(history: History, task_id: str) -> bool:
+    """Whether any claim, of a removed task too, was built on ``task_id``."""
+    return any(
+        task_id in claimed_task(history.revisions, attempt.claim)["depends_on"]
+        for records in history.tasks.values()
+        for attempt in records.attempts
+    )
 
 
 def review_text(task_id: str, blockers: list[tuple[str, str]]) -> list[str]:
