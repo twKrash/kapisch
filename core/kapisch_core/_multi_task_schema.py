@@ -8,6 +8,7 @@ from . import storage
 from ._protocol_formats import is_sha256_digest
 from ._task_artifacts import ContractError, _required_id, _required_text
 from ._task_governing_inputs import _validated_governing_inputs
+from .review_report import REVIEW_LENSES
 
 SCOPE_RESULTS = ("in_scope", "out_of_scope", "ambiguous")
 REPOSITORY_MODES = ("read", "write")
@@ -33,6 +34,7 @@ KAPISCH_TARGET = "write target is under .kapisch"
 INVALID_EVIDENCE_INPUT = "invalid task evidence input"
 INVALID_SCOPE_RESULT = "invalid task scope result"
 OUTSIDE_TARGETS = "output is outside the write targets"
+INVALID_REVIEW_REQUIREMENT = "invalid task review requirement"
 
 _WORKORDER_FIELDS = frozenset(
     {
@@ -63,6 +65,9 @@ _TASK_FIELDS = frozenset(
         "scope_reason",
     }
 )
+_TASK_OPTIONAL = frozenset({"evidence_inputs", "review"})
+_REVIEW_FIELDS = frozenset({"lenses", "exceptions"})
+_REVIEW_EXCEPTIONS = ("none", "blocking_p2")
 _EVIDENCE_REQUIRED = frozenset({"input_id", "source_ref", "source_version"})
 
 
@@ -113,11 +118,27 @@ def _validate_evidence_inputs(task: dict[str, Any]) -> None:
             raise ContractError(INVALID_EVIDENCE_INPUT)
 
 
+def _validate_review_requirement(review: Any) -> None:
+    lenses = review.get("lenses") if isinstance(review, dict) else None
+    if (
+        not isinstance(review, dict)
+        or set(review) != _REVIEW_FIELDS
+        or not isinstance(lenses, list)
+        or not lenses
+        or not all(isinstance(x, str) and x in REVIEW_LENSES for x in lenses)
+        or len(set(lenses)) != len(lenses)
+        or review["exceptions"] not in _REVIEW_EXCEPTIONS
+    ):
+        raise ContractError(INVALID_REVIEW_REQUIREMENT)
+
+
 def _validate_task(task: Any) -> None:
     if not isinstance(task, dict) or not (
-        _TASK_FIELDS <= set(task) <= _TASK_FIELDS | {"evidence_inputs"}
+        _TASK_FIELDS <= set(task) <= _TASK_FIELDS | _TASK_OPTIONAL
     ):
         raise ContractError(INVALID_TASK_FIELDS)
+    if "review" in task:
+        _validate_review_requirement(task["review"])
     _required_id(task, "task_id", "task identity")
     _required_text(task, "scope", "task scope")
     _string_list(task, "acceptance_criteria")

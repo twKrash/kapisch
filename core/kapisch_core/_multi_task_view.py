@@ -12,6 +12,7 @@ from typing import Any
 from ._multi_task_effects import authorization_request
 from ._multi_task_records import open_run
 from ._multi_task_recovery import recovery_view
+from ._multi_task_review_flow import review_text
 from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks, load_snapshot
 from ._multi_task_status import (
     completion_failure,
@@ -20,6 +21,7 @@ from ._multi_task_status import (
     persisted_status,
     readiness_reasons,
     report_is_current,
+    task_review_blockers,
 )
 from ._multi_task_store import TaskRecords, check_run_root, locked, slot_number
 
@@ -66,6 +68,7 @@ def _derive_status(snap: Snapshot) -> dict[str, Any]:
     for task_id in ever_task_ids(snap):
         reasons = readiness_reasons(snap, task_id)
         gate_entry = entries.get(task_id)
+        blockers = task_review_blockers(snap, task_id)
         tasks[task_id] = {
             "in_head": task_id in in_head,
             "scope_result": in_head.get(task_id, {}).get("scope_result"),
@@ -77,6 +80,8 @@ def _derive_status(snap: Snapshot) -> dict[str, Any]:
             **recovery_view(snap, task_id),
             "unresolved_effects": _unresolved_effects(snap, task_id),
         }
+        if blockers is not None:
+            tasks[task_id]["review_blockers"] = review_text(task_id, blockers)
     report, gate = snap.latest_report, snap.latest_gate
     return {
         "tasks": tasks,

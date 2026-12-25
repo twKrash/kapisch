@@ -5,14 +5,17 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+from ._multi_task_attempt_view import reported_attempt
 from ._multi_task_attempts import (
     RETRYABLE_STATUSES,
     claimed_task,
     claimed_workorder,
 )
 from ._multi_task_records import History
+from ._multi_task_review_flow import rejects
+from ._multi_task_reviews import review_sequence
 from ._multi_task_schema import authority_binding, issue_lineage, task_entries
-from ._multi_task_store import Attempt, Stored
+from ._multi_task_store import Attempt, Stored, TaskRecords
 from ._task_artifacts import ContractError
 
 INVALID_CARRY_FORWARD = "invalid carry-forward assessment"
@@ -127,8 +130,23 @@ def _supports_eligibility(
     )
 
 
+def _rejected(history: History, attempt: Attempt, through: int) -> bool:
+    """Whether a review in the prefix rejects a success its task requires reviewed."""
+    requirement = claimed_task(history.revisions, attempt.claim).get("review")
+    result = attempt.result
+    return (
+        requirement is not None
+        and result is not None
+        and rejects(history, result, requirement["lenses"], through)
+    )
+
+
 def _check_assessment(
-    entry: dict[str, Any], report: Stored, history: History, target: Stored
+    entry: dict[str, Any],
+    report: Stored,
+    history: History,
+    target: Stored,
+    through: int,
 ) -> None:
     assessment = entry["carry_forward"]
     _validate_shape(entry)
@@ -146,7 +164,14 @@ def _check_assessment(
         raise ContractError(CARRY_FORWARD_UNBOUND)
     purpose = assessment["purpose"]
     statuses = RETRYABLE_STATUSES if purpose == _RETRY else ("succeeded",)
-    if result.record["status"] not in statuses:
+    # A success is a checkpoint only for a remediation of a rejected review.
+    if result.record["status"] not in statuses and not (
+        purpose == _RETRY
+        and any(
+            attempt.result == result and _rejected(history, attempt, through)
+            for attempt in records.attempts
+        )
+    ):
         raise ContractError(CARRY_FORWARD_PURPOSE)
     if entry.get("eligibility") == "eligible" and not _supports_eligibility(
         entry, reported, result, target
@@ -159,19 +184,26 @@ def reuse_current(entry: dict[str, Any], history: History, target: Stored) -> bo
     if entry.get("eligibility") != "eligible":
         return False
     records = history.tasks.get(entry["task_id"])
-    tip = records.tip if records else None
+    return _reuses(entry, history, records.tip if records else None, target)
+
+
+def _reuses(
+    entry: dict[str, Any], history: History, attempt: Attempt | None, target: Stored
+) -> bool:
     if (
-        tip is None
-        or tip.result is None
-        or not _names(entry, "accepted_result", tip.result)
+        attempt is None
+        or attempt.result is None
+        or not _names(entry, "accepted_result", attempt.result)
     ):
         return False
-    return not authority_changed(history, tip.claim, target) or carries(
-        entry, _REUSE, tip.result, target
+    return not authority_changed(history, attempt.claim, target) or carries(
+        entry, _REUSE, attempt.result, target
     )
 
 
-def check_entry(entry: dict[str, Any], report: Stored, history: History) -> None:
+def check_entry(
+    entry: dict[str, Any], report: Stored, history: History, through: int
+) -> None:
     """Assess a gate entry against its own report, never the head WorkOrder."""
     has_assessment = "carry_forward" in entry
     eligible = entry.get("eligibility") == "eligible"
@@ -188,9 +220,12 @@ def check_entry(entry: dict[str, Any], report: Stored, history: History) -> None
     if target is None:
         raise ContractError(CARRY_FORWARD_UNBOUND)
     if has_assessment:
-        _check_assessment(entry, report, history, target)
-    if eligible and not reuse_current(entry, history, target):
-        raise ContractError(REUSE_UNASSESSED)
+        _check_assessment(entry, report, history, target, through)
+    if eligible:
+        records = history.tasks.get(entry["task_id"], TaskRecords())
+        judged = reported_attempt(_find_entry(report.record, entry["task_id"]), records)
+        if not _reuses(entry, history, judged, target):
+            raise ContractError(REUSE_UNASSESSED)
 
 
 def checkpoint_current(
@@ -305,4 +340,5 @@ def check_claim_edges(
             or (purpose == _REUSE and entry.get("eligibility") != "eligible")
         ):
             raise ContractError(REUSE_UNASSESSED)
-        check_entry(entry, report, history)
+        through = review_sequence(gate.record, len(history.reviews)) if gate else 0
+        check_entry(entry, report, history, through)

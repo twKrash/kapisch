@@ -172,7 +172,7 @@ A report about Git work binds `head` and `working_tree_digest` from `python -P -
 
 ## Expanded multi-task format
 
-An expanded Run holds a multi-task WorkOrder DAG, up to three attempts (a claim and its result each) per task, an aggregation report, a coordinator gate and a kernel-computed Outcome. `retry_task` publishes later attempts. An attempt can report an uncertain remote effect, which blocks until it is released; performing remote effects, review gates, evidence import and production adapters belong to other workstreams. All entry points live in `kapisch_core.multi_task` and take `state_root` positionally and a required keyword `source_root`.
+An expanded Run holds a multi-task WorkOrder DAG, up to three attempts (a claim and its result each) per task, an aggregation report, a coordinator gate and a kernel-computed Outcome. `retry_task` publishes later attempts. An attempt can report an uncertain remote effect, which blocks until it is released; performing remote effects, evidence import and production adapters belong to other workstreams. All entry points live in `kapisch_core.multi_task` and take `state_root` positionally and a required keyword `source_root`.
 
 ### Routing
 
@@ -194,6 +194,7 @@ Every record is immutable and published by one helper under the Run lock (`.kapi
 | `tasks/<task_id>/claims/<n>.json` (n > 1) | `retry_task` | contiguous from 2, at most `MAX_ATTEMPTS` |
 | `tasks/<task_id>/results/<n>.json` | `record_attempt_result` | the named attempt's own slot |
 | `tasks/<task_id>/observations/<n>/<k>.json` | `record_effect_observation` | attempt `n`, 1-based effect position `k` in its result; sparse |
+| `reviews/<n>.json` | `record_review_report` | contiguous from 1; the `review_report/1` itself |
 | `aggregations/<n>.json` | `record_aggregation` | contiguous from 1 |
 | `gates/<n>.json` | `record_gate` | sparse, increasing; judges `aggregations/<n>.json` |
 | `outcome.json` | `publish_multi_task_outcome` | one |
@@ -202,13 +203,17 @@ Every record is immutable and published by one helper under the Run lock (`.kapi
 
 ### WorkOrder revisions
 
-A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the decision and applicability bindings, `subject`, `scope`, `governing_inputs` and non-empty `tasks[]`. Each task has `task_id`, `scope`, `acceptance_criteria`, `required_capabilities`, `depends_on` (declared IDs only, acyclic), `repository_access` (`{mode: read|write}`), `write_targets` (empty for `read`, non-empty for `write`, never under `.kapisch/`; a trailing `/` means a directory), optional reference-only `evidence_inputs`, `scope_result` and `scope_reason`. History is linear and a claimed task is frozen: it either reappears unchanged from the WorkOrder its claim binds or is absent. A new task ID needs no new decision. Removing a task, reintroducing a changed one, changing any field other than `depends_on` or `scope_reason`, or changing `subject` or `scope` needs a new approval decision that no earlier revision binds, with fresh applicability. No task is ever forgotten. Reconstruction replays identity, frozen-task and approval rules on every stored transition, with the same checks as publication, so a history that publication would refuse does not load. It does not re-check governing-input freshness.
+A revision carries `run_id`, `workorder_id`, `revision_seq` (equal to `n`), the decision and applicability bindings, `subject`, `scope`, `governing_inputs` and non-empty `tasks[]`. Each task has `task_id`, `scope`, `acceptance_criteria`, `required_capabilities`, `depends_on` (declared IDs only, acyclic), `repository_access` (`{mode: read|write}`), `write_targets` (empty for `read`, non-empty for `write`, never under `.kapisch/`; a trailing `/` means a directory), optional reference-only `evidence_inputs`, `scope_result` and `scope_reason`. History is linear and a claimed task is frozen: it either reappears unchanged from the WorkOrder its claim binds or is absent. A new task ID needs no new decision. Removing a task, reintroducing a changed one, changing any field other than `depends_on` or `scope_reason`, or changing `subject` or `scope` needs a new approval decision that no earlier revision binds, with fresh applicability. No task is ever forgotten. Dropping a dependency edge is free unless a task carrying `review` in the previous revision thereby leaves another task's transitive dependencies; that also needs a new approval decision.
+
+A task may carry `review`: exactly `lenses` (non-empty, unique `review_report/1` lens identifiers) and `exceptions` (`none` or `blocking_p2`). Absence means no review requirement and nothing is written for it. A report for Git work needs the snapshot helper, so in a repository it cannot capture (submodules, sparse checkout, skip-worktree or intent-to-add entries, untracked symlinks, nested repositories, or a host without `/proc/self/fd`) a required lens can never be satisfied. `record_review_report` accepts only an `attempt` target that binds a stored result of this Run, with `revision.base` equal to that claim's `base_commit`; each call is a new report. A single-task WorkOrder refuses `review`.
+
+Reconstruction replays identity, frozen-task and approval rules on every stored transition, with the same checks as publication, so a history that publication would refuse does not load. It does not re-check governing-input freshness.
 
 ### Claim and result
 
 `claim_task` checks, from persisted state: no Outcome, the task is in the head with `scope_result` `in_scope`, the head decision is not superseded, no claim exists, every direct dependency is `eligible` with an accepted result usable at the head (see Carry-forward) in the latest gate and has no unreleased uncertain effect, and the latest gate lists no issue affecting the task or its transitive dependencies. It then checks fresh governing inputs, capabilities, a valid `workspace_id` and occupancy (a write claim is exclusive; read claims share), and a clean workspace for every claim, read or write (no tracked, non-ignored untracked or staged change outside `.kapisch/`), so that the commit stands for the Git baseline only: tracked and non-ignored files under the repository `.gitignore` rules. Ignored files, submodule contents, checkout transformations of tracked files and other task-readable inputs are not covered unless bound as governing inputs. Every claim must also carry `local_execution_only` in `capabilities`, declared `supported` with a non-blank reason by the adapter: the kernel adds it to the task's `required_capabilities`; a WorkOrder does not need to name it (it is added independently, and naming it is redundant), and a stored claim without it is invalid on restart. It is an adapter assertion about that attempt's execution restriction; WS-5 does not enforce it. The claim holds `run_id`, `task_id`, `attempt_seq`, `attempt_id`, `output_ref`, `mode`, `workorder_ref`, `workorder_digest`, `gate_ref`, `gate_digest` (a non-null binding must still name a persisted gate that judges its own report), `workspace_id`, `base_commit` and `capabilities`. Publishing it is the single commit point; a claim without a result keeps the workspace occupied.
 
-`retry_task` publishes the next slot of a task whose newest attempt `failed` or was `interrupted`, or nothing. The caller names the result it follows (`expected_result_ref`, `expected_result_digest`) and the head WorkOrder (`expected_workorder_ref`, `expected_workorder_digest`) as exact strings; it supplies no slot, attempt identity, checkpoint, gate binding or local-only flag. Under the Run lock it refuses, in this order: a closed Run; a head other than the expected one; a task not in the head; a task with no claim; an open claim; a result other than the newest attempt's; a result with an unreleased uncertain remote effect (see Uncertain remote effects); a `succeeded` or `cancelled` result; a task that already has `MAX_ATTEMPTS` claims; the readiness checks of `claim_task` except `task already claimed`; a governing path that returns with a different digest than an earlier attempt bound; changed authority without a `compatible` `retry_checkpoint` assessment in the latest gate for exactly that result and the head (the entry may stay ineligible); a checkout whose commit is not exactly the preceding claim's `base_commit` (never an ancestor or descendant); then the fresh governing inputs, capabilities, workspace and cleanliness checks of `claim_task`. The new claim adds exactly `retry_of`, the ref and digest of the preceding result, and, only when that result reports uncertain effects, `effect_releases`, binds the head and the latest gate, and gets a fresh `attempt_id` and its own `output_ref`. Failed partial work is never reset or cleaned. Publication is not idempotent: after a lost response, read the Run for the claim; do not ask again and never relaunch the worker for it.
+`retry_task` publishes the next slot of a task whose newest attempt `failed` or was `interrupted`, or nothing. The caller names the result it follows (`expected_result_ref`, `expected_result_digest`) and the head WorkOrder (`expected_workorder_ref`, `expected_workorder_digest`) as exact strings; it supplies no slot, attempt identity, checkpoint, gate binding or local-only flag. Under the Run lock it refuses, in this order: a closed Run; a head other than the expected one; a task not in the head; a task with no claim; an open claim; a result other than the newest attempt's; a result with an unreleased uncertain remote effect (see Uncertain remote effects); a `succeeded` result (unless `review_remediation` is given, see Review gate) or a `cancelled` result; a task that already has `MAX_ATTEMPTS` claims; the readiness checks of `claim_task` except `task already claimed`; a governing path that returns with a different digest than an earlier attempt bound; changed authority without a `compatible` `retry_checkpoint` assessment in the latest gate for exactly that result and the head (the entry may stay ineligible); a checkout whose commit is not exactly the preceding claim's `base_commit` (never an ancestor or descendant); then the fresh governing inputs, capabilities, workspace and cleanliness checks of `claim_task`. The new claim adds exactly `retry_of`, the ref and digest of the preceding result, and, only when that result reports uncertain effects, `effect_releases`, binds the head and the latest gate, and gets a fresh `attempt_id` and its own `output_ref`. Failed partial work is never reset or cleaned. Publication is not idempotent: after a lost response, read the Run for the claim; do not ask again and never relaunch the worker for it.
 
 `record_attempt_result` takes the adapter's `{status, worker_invoked, reason}`, with an optional `uncertain_effects`, and the exact `claim_ref` and `claim_digest` of the attempt it ends, and adds `evidence` (hashed once), `outputs` (write tasks: files and deletions relative to `base_commit`, `.kapisch/` excluded) and `scope_violations`; violations are recorded, never rejected. A persisted result has exactly the report and kernel fields: `evidence` entries are `{ref, sha256}` with a portable `ref` under the claim's own `output_ref`, `scope_violations` entries are `{path, reason}`, write results carry `outputs` entries (`{path, kind: deletion}` or `{path, kind: file}` with optional `sha256`), at most one per path, and record the outside-target violation for every out-of-target output, and read results omit `outputs`. The binding and the claimed `workspace_id` are checked before anything is collected; a binding that names no attempt of the task is refused, and a report is never resolved to the latest attempt. For the latest attempt an identical replay is a no-op and changed evidence conflicts. For an earlier attempt the call only acknowledges: the report fields, including the presence or absence of `uncertain_effects`, must equal the stored result, which is returned unchanged, otherwise the call is refused; evidence and outputs are never recollected. The kernel trusts the adapter to pass the checkout bound to the claimed `workspace_id`.
 
@@ -219,7 +224,7 @@ A task has at most three attempts (`MAX_ATTEMPTS`, counting every published clai
 Every read of the Run history (status, claims, results, revisions, `validate_run`, Outcome) validates every attempt from persisted records alone. Per attempt, in order:
 
 1. **Claim:** the exact field set (slot 1 has no `retry_of`; later slots add exactly `retry_of`, an object with `ref` and `digest`, and `effect_releases` exactly when the preceding result reports uncertain effects); `attempt_seq` an exact integer equal to the slot; `attempt_id` a UUIDv7 that is unique across the whole Run; `output_ref` derived from the task and `attempt_id`; a valid `local_execution_only` declaration; a valid `workspace_id` identifier under the admission rules; every task-required capability supported; `mode` equal to and `scope_result` `in_scope` in the task entry in the WorkOrder the claim binds by ref and digest; a well-formed gate binding (both fields null, or a Run-local gate reference with its digest).
-2. **Successor:** the preceding result is `failed` or `interrupted` (never `succeeded`, `cancelled` or missing); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease. A governing path present in both WorkOrders cannot change digest at the same checkpoint, even with a compatible assessment.
+2. **Successor:** the preceding result is `failed` or `interrupted` (never `cancelled` or missing; `succeeded` only when the claim carries `review_remediation`, see Review gate); `retry_of` names that result's ref and the SHA-256 of its stored bytes; `base_commit` is identical; the bound WorkOrder revision slot and gate slot (no gate counts as 0) never decrease. A governing path present in both WorkOrders cannot change digest at the same checkpoint, even with a compatible assessment.
 3. **Result:** own task, attempt, sequence and the exact ref and digest of its claim, with the exact mode-specific field set and shapes above, plus an optional valid `uncertain_effects`.
 
 The first claim freezes the task entry. That a bound gate exists and judges its own report needs the persisted gates and reports, so the status snapshot checks it, for every claim and not only the latest; history reads that never open gates (revision publication, `validate_run`) check only the binding's shape and order. Every reader accepts a structurally valid history with several attempts: result recording names its attempt, and the report, gate, status and Outcome readers account every attempt.
@@ -228,9 +233,9 @@ The first claim freezes the task entry. That a bound gate exists and judges its 
 
 A report (`aggregations/<n>.json`) covers every task ID ever published, may lag persisted status but never run ahead of it, and is evidence, not acceptance. A gate judges report `n`, covers its tasks, marks each `eligible`, `ineligible` or `pending`, lists open `issues[]` and may carry `completion`. `eligible` needs a `succeeded` report entry, the persisted result, no scope violations and no unreleased uncertain effect. Admission uses the latest gate; an existing claim keeps the gate it bound. An aggregation `trigger` ref must be spelled inside the Run and resolve inside it, with no symlink out; a persisted trigger binding requires portable reference syntax and a SHA-256 digest. Persisted reports, gates, gate issues and completions are validated with the same static shape rules as publication, including sorted unique decision IDs and valid decision digests in a completion; replay does not re-read mutable trigger files. Historical claims replay the bound gate's issue lineage, dependency eligibility/reuse and changed-authority assessments against the original WorkOrder and bound gate.
 
-A report entry describes one attempt `k` of its task: `not_started` is `k = 0`, otherwise `k` is one more than the length of its optional `earlier_attempts`, and never exceeds the persisted attempt count. Attempt `k` follows the lag rules above against persisted attempt `k`. `earlier_attempts` is absent for `k <= 1`, otherwise a non-empty list of `{claim_ref, claim_digest, result_ref, result_digest, status, evidence_refs}`, one per attempt `1..k-1`, each exact against the persisted attempt and citing only its own result evidence. A report is current only when `k` is the newest attempt and it lists every earlier attempt; a persisted report whose earlier items no longer match the persisted attempts, or cite evidence of another result, is `invalid aggregation report record`. A reference or digest key the reported status does not imply is absent, never null. Reports and gates are validated and published as plain-JSON copies. A task has at most one `succeeded` attempt and it is the newest, so a gate accepts the newest result and the Outcome binds it; earlier attempts are accounted by the bound report.
+A report entry describes one attempt `k` of its task: `not_started` is `k = 0`, otherwise `k` is one more than the length of its optional `earlier_attempts`, and never exceeds the persisted attempt count. Attempt `k` follows the lag rules above against persisted attempt `k`. `earlier_attempts` is absent for `k <= 1`, otherwise a non-empty list of `{claim_ref, claim_digest, result_ref, result_digest, status, evidence_refs}`, one per attempt `1..k-1`, each exact against the persisted attempt and citing only its own result evidence. A report is current only when `k` is the newest attempt and it lists every earlier attempt; a persisted report whose earlier items no longer match the persisted attempts, or cite evidence of another result, is `invalid aggregation report record`. A reference or digest key the reported status does not imply is absent, never null. Reports and gates are validated and published as plain-JSON copies. Without a review remediation a task has at most one `succeeded` attempt and it is the newest; after one, the newest success replaces the rejected one, so a gate accepts the newest result and the Outcome binds it; earlier attempts are accounted by the bound report.
 
-`publish_multi_task_outcome` takes no coordinator content. It requires: (1) the latest gate is complete, (2) it judges the latest report, (3) that report is current, (4) every claim has a result and no task's newest attempt, removed tasks included, has an unreleased uncertain effect, (5) every head task is eligible with an accepted result usable at the head, (6) no issues, (7) the gate's `decision_set` equals current decisions and the head decision is not superseded, (8) no applicability record newer than the head's. `validate_outcome` recomputes the Outcome from its bound records, re-evaluates conditions 1-8 against current state, rejects later records and does not re-check governing-input freshness.
+`publish_multi_task_outcome` takes no coordinator content. It requires: (1) the latest gate is complete, (2) it judges the latest report, (3) that report is current, (4) every claim has a result and no task's newest attempt, removed tasks included, has an unreleased uncertain effect, (5) every head task is eligible with an accepted result usable at the head and no review blocker (see Review gate), (6) no issues, (7) the gate's `decision_set` equals current decisions and the head decision is not superseded, (8) no applicability record newer than the head's. `validate_outcome` recomputes the Outcome from its bound records, re-evaluates conditions 1-8 against current state, rejects later records and does not re-check governing-input freshness.
 
 `multi_task_status` is read-only and never authority. It uses the claim readiness checks and returns per-task state, eligibility, blocking reasons and `unresolved_effects`, plus `ready`, `awaiting_aggregation`, `awaiting_gate`, `completion_possible` and `closed`. It reads under the Run lock (see Records); the lock files are synchronization, not authority, and Run creation already establishes them. Cold restart needs no action.
 
@@ -245,7 +250,7 @@ Each task in `multi_task_status` also carries `retry_eligible`, `retry_blocker` 
 | 3 | latest claim has no result, also when removed | `open_claim` | `adapter_result` |
 | 4 | latest result has an unreleased uncertain effect, also when removed, succeeded, cancelled or exhausted | `uncertain_effect` | `resolve_effect` |
 | 5 | task not in the head WorkOrder | `removed` | `null` |
-| 6 | latest result `succeeded` | `not_retryable` | `null` |
+| 6 | latest result `succeeded`; a required review can decide first (see Review gate) | `not_retryable` | `null` |
 | 7 | latest result `cancelled` | `cancelled` | `replace_task` |
 | 8 | three claims published | `exhausted` | `remove_task` |
 | 9 | decision superseded (a claimed task's scope is frozen, so out of scope is defensive only) | `authority` | `reassess_or_decide` |
@@ -260,7 +265,7 @@ Each task in `multi_task_status` also carries `retry_eligible`, `retry_blocker` 
 
 When the source claim's WorkOrder and a target WorkOrder differ in decision binding, applicability binding or the set of governing path/digest pairs, reuse of the result requires a compatible assessment. A task-only revision does not change those bindings.
 
-The coordinator may add `carry_forward` to a gate task entry. It has exactly `purpose` (`reuse_result` or `retry_checkpoint`), `verdict` (`compatible` or `incompatible`), a non-blank `reason`, `source_result_ref`, `source_result_digest`, `target_workorder_ref` and `target_workorder_digest`. The source is a persisted result of that task named by the judged report, in the main entry or `earlier_attempts`; the target is the report's WorkOrder and must contain the task. Reuse cites a success; checkpoint compatibility cites a failure or interruption and does not accept that result. An eligible entry can carry only a compatible reuse assessment for its accepted result. A gate judges eligibility against its report's WorkOrder, not the current head.
+The coordinator may add `carry_forward` to a gate task entry. It has exactly `purpose` (`reuse_result` or `retry_checkpoint`), `verdict` (`compatible` or `incompatible`), a non-blank `reason`, `source_result_ref`, `source_result_digest`, `target_workorder_ref` and `target_workorder_digest`. The source is a persisted result of that task named by the judged report, in the main entry or `earlier_attempts`; the target is the report's WorkOrder and must contain the task. Reuse cites a success; checkpoint compatibility cites a failure or interruption, or a success that a required review rejects, and does not accept that result. An eligible entry can carry only a compatible reuse assessment for its accepted result. A gate judges eligibility against its report's WorkOrder, not the current head.
 
 A dependent claim or an Outcome consuming a success across changed bindings needs a compatible reuse assessment in the latest gate, naming the exact accepted result and current head. Missing, negative, wrong-purpose or stale assessments do not authorize reuse. Snapshot loads replay a claim's changed-binding retry and dependency edges against its bound gate, judged report, source result and own WorkOrder, not a later revision or gate. Replay uses no live Git checks.
 
@@ -283,6 +288,63 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
 **Replay.** Every history read validates observations and the stored release bindings; it never compares a binding with the release the kernel would choose now. Reads that open gates also refuse a claim whose approval or bound authorization was superseded by a decision known to precede it, or whose dependency has an effect with no other usable release left: the approvals through its WorkOrder, the completions through its gate, and the releases bound by it and by the task's earlier claims. A stored `eligible` entry needs a release for every effect; under a completion only the decisions in its `decision_set` count, and that set contains every authorization bound by a claim its report accounts for. Decisions carry no publication order, so replay does not derive one from other tasks' claims, other gates or later completions; publication enforces it under the Run lock.
 
 **Limits.** An adapter that stays silent about an effect is not detected. The same operation under a new task ID is not detected. An observation is as trustworthy as the adapter that supplies it. The behavior is shown with deterministic adapters only; no production adapter declares `authoritative_effect_query` today, so a real effect waits for a human.
+
+### Review gate
+
+A task with `review` releases its dependants and completion only when the latest gate accepts its current result on every required lens. A stored `succeeded` result stays `succeeded`; review never rewrites a result or a report. A task's own requirement does not block its first execution.
+
+**Watermark.** `review_seq` is the number of review files published when a gate or claim is published under the Run lock, and only the kernel writes it. It is omitted while there are none (historical value zero); once one exists, every new gate and claim carries `review_seq` >= 1. Replay judges each record through its own prefix and refuses an out-of-range, missing or backward watermark. It proves order between Run records only, not real-world time.
+
+**Gate citations.** `record_gate` takes on each `eligible` entry of a reviewed task `reviews`: one `{lens, report: {ref, digest}}` per required lens, in the requirement's order, optionally with `exception`, `override` (a `{ref, digest}` each) or `disputes` (a non-empty list, ordered by ref). Other entries carry no `reviews`. The cited report is the highest numbered one within `review_seq` that targets exactly the accepted result and evaluates the lens; it must be independent.
+
+**Dispositions.** A pass with no earlier failure needs none. A pass after a `fail` of the same result and lens needs `review_override`, in every gate that selects it. An `inconclusive` or missing review cannot be excepted, disputed or overridden. A `fail` needs `review_dispute` for reviewer errors and, for the blockers left, one `review_exception` covering exactly them: each P2, `restriction: none`, and the task declaring `exceptions: blocking_p2`. P0 and restricted findings can be neither excepted nor disputed, and P1 only disputed.
+
+**Decisions.** The four types (`review_remediation`, `review_exception`, `review_override`, `review_dispute`) are human decisions published with `publish_multi_task_decision`. Build `subject`, `scope` and `answer` with `kapisch_core.multi_task.review_decision_request`; publication compares the exact text and the stored reports. `answer` is `authorize`. For an override, `subject` is the later pass and `failed_report` the latest earlier `fail`. After a restart, write the same text by hand. A refusal authorizes nothing: record it as an ordinary `answer` decision.
+
+`subject` is `review report <ref> sha256:<digest>`. `scope` holds exactly `task_id`, `result` (`ref`, `digest`), `lens`, plus `finding_ids` (sorted; exception and dispute), `failed_report` (`ref`, `digest`; override) and `reason` (override and dispute). It is written as `json.dumps(scope, sort_keys=True, separators=(",", ":"))`, with no spaces and no trailing newline:
+
+<!-- review-scope-example -->
+```json
+{"lens":"testing_verification","result":{"digest":"0000000000000000000000000000000000000000000000000000000000000000","ref":".kapisch/runs/6f1c2b9e-8a43-4d0e-9c51-2f7b6a1d4e08/tasks/A/results/1.json"},"task_id":"A"}
+```
+
+Unlike other decision types, these four refuse unknown keys. Beyond the listed `scope` fields, a decision holds `decision_id`, `run_id`, `question_id`, `question`, `answer`, `subject`, `scope`, `decision_type`, `source_kind` and `governing_inputs`, and may hold `source_ref`, `approving_party` and `supersedes`.
+
+**Later reports.** A newer `fail` or `inconclusive` on a required lens of an accepted result blocks new claims of every descendant and completion until a new gate judges it; an intervening pass does not clear it. A superseded consumed decision does the same. Claims already published stay valid and can record results.
+
+**Recording reports.** Record every report a reviewer returns, `fail` and `inconclusive` included, before asking for another review of the same result. The override rule, the later-report block and remediation see only recorded reports. After a `fail`, only a human may ask for another review of that result and lens, even after a later `inconclusive`.
+
+**Remediation.** `retry_task` takes `review_remediation`: exactly `lens`, `report` and `decision` (bindings). A `succeeded` result is retried only with it: a required lens, a non-pass report of that result (not necessarily the latest), the current exact `review_remediation` decision, no claim of a task depending on this one (removed tasks count; a claimed transitive dependant implies a claimed direct one), and the three-attempt cap. The other retry checks apply unchanged, including the original `base_commit` as the checkout HEAD; no work is reset. The claim stores the binding. A failed or interrupted fix is retried the ordinary way, without it.
+
+**Status and recovery.** A reviewed succeeded task adds `review_blockers` (diagnostics in lens order; empty means accepted); descendants list them in `blocking_reasons`. Recovery rows for such a tip, after rows 1 to 5:
+
+A rejected lens is one whose latest report is an independent `fail` that no current exception or dispute settles. For a result with scope violations an independent `inconclusive` counts too, because no gate accepts that result.
+
+| Condition | `retry_blocker` | `next_action` |
+| --- | --- | --- |
+| Rejected lens, dependant already claimed | `review_dependent_claimed` | `reassess_or_decide` |
+| Rejected lens, attempt cap reached | `exhausted` | `remove_task` |
+| Rejected lens, no current remediation direction | `review_remediation_required` | `reassess_or_decide` |
+| Direction and the other retry rows pass | `null` (eligible) | `retry_task` |
+| Missing, non-independent or inconclusive review | `review_missing` | `record_review_report` |
+| Latest pass has an unconfirmed earlier failure | `review_override_required` | `reassess_or_decide` |
+| Evidence needs an accepting or replacing gate | `review_gate_required` | `publish_gate` or `publish_report_and_gate` |
+
+**Producers.**
+
+| Durable fact | Sole producer |
+| --- | --- |
+| Task `review` | the approved WorkOrder revision; frozen by the first claim |
+| Report content | reviewer |
+| Review slot, bytes and digest | `record_review_report` |
+| Direction, exception, override, dispute | a human, through `publish_multi_task_decision` |
+| Gate `reviews` | coordinator, through `record_gate` |
+| Gate and claim `review_seq`, claim `review_remediation` and `retry_of` | kernel |
+| `review_blockers` and recovery fields | status derivation, never authority |
+
+A Run with no review requirement and no reports writes none of these fields and keeps its earlier record bytes.
+
+**Limits.** The kernel cannot detect a report that was never recorded, a false `provenance` value, a reviewed tree that differs from the result, or a separate task that does the same work without depending on the reviewed one.
 
 ### Machine-checkable multi-task contract
 
@@ -308,6 +370,7 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
     "tasks/<task_id>/observations/<n>/<k>.json": "record_effect_observation",
     "aggregations/<n>.json": "record_aggregation",
     "gates/<n>.json": "record_gate",
+    "reviews/<n>.json": "record_review_report",
     "outcome.json": "publish_multi_task_outcome"
   },
   "enums": {
@@ -341,6 +404,50 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
     ]
   },
   "diagnostics": {
+    "review_slots": {
+      "review_result_mismatch": "review does not bind a stored attempt result",
+      "review_revision_mismatch": "review revision does not match the claimed baseline",
+      "invalid_review_sequence": "invalid review sequence"
+    },
+    "review_report": {
+      "invalid_review_report": "invalid review report",
+      "unsupported_review_version": "unsupported review report version",
+      "invalid_review_target": "invalid review target",
+      "invalid_review_lens": "invalid review lens",
+      "invalid_review_finding": "invalid review finding",
+      "inconsistent_review_verdict": "inconsistent review verdict",
+      "invalid_review_provenance": "invalid review provenance"
+    },
+    "review_gate": {
+      "invalid_review_decision": "invalid review decision",
+      "invalid_review_bindings": "invalid gate review bindings",
+      "review_not_independent": "review is not independent",
+      "review_failed": "required review failed",
+      "review_inconclusive": "required review is inconclusive",
+      "review_override_required": "review override is required",
+      "review_decision_stale": "review decision is not current",
+      "review_exception_prohibited": "review exception is prohibited",
+      "review_dispute_prohibited": "review dispute is prohibited",
+      "review_missing": "required review is missing",
+      "review_stale": "review is not current"
+    },
+    "review_flow": {
+      "review_decision_stale": "review decision is not current",
+      "review_failed": "required review failed",
+      "review_inconclusive": "required review is inconclusive",
+      "review_missing": "required review is missing",
+      "review_not_independent": "review is not independent",
+      "review_override_required": "review override is required",
+      "review_gate_required": "a new review gate is required",
+      "review_remediation_required": "review remediation direction is required",
+      "review_dependent_claimed": "a dependent of the rejected result is already claimed"
+    },
+    "review_decisions": {
+      "invalid_review_decision": "invalid review decision"
+    },
+    "authority": {
+      "single_task_review": "review requirements require an expanded Run"
+    },
     "attempts": {
       "invalid_claim": "invalid claim record",
       "invalid_result": "invalid result record",
@@ -380,7 +487,9 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
       "admission_changed": "workspace changed during admission",
       "invalid_attempt_report": "invalid attempt report",
       "unknown_attempt": "claim binding does not name an attempt of the task",
-      "result_conflict": "report conflicts with the recorded result"
+      "result_conflict": "report conflicts with the recorded result",
+      "review_dependent_claimed": "a dependent of the rejected result is already claimed",
+      "invalid_review_decision": "invalid review decision"
     },
     "outputs": {
       "ancestor_failed": "base_commit is not an ancestor of the workspace HEAD",
@@ -429,7 +538,8 @@ An attempt can report that a remote operation (push, merge, deployment, non-idem
       "kapisch_target": "write target is under .kapisch",
       "invalid_evidence_input": "invalid task evidence input",
       "invalid_scope_result": "invalid task scope result",
-      "outside_targets": "output is outside the write targets"
+      "outside_targets": "output is outside the write targets",
+      "invalid_review_requirement": "invalid task review requirement"
     },
     "snapshot": {
       "invalid_claim": "invalid claim record",

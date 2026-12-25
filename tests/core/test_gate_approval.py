@@ -423,7 +423,9 @@ class GateApprovalTests(unittest.TestCase):
         candidate_bytes = load_authority_record(
             self.repo, "plan-approval-candidates", reference["sha256"]
         )
-        self.assertEqual(hashlib.sha256(candidate_bytes).hexdigest(), reference["sha256"])
+        self.assertEqual(
+            hashlib.sha256(candidate_bytes).hexdigest(), reference["sha256"]
+        )
         candidate = json.loads(candidate_bytes)
         self.assertEqual(candidate["candidate_contract"], "plan-approval-candidate/1")
         self.assertEqual(candidate["run_id"], "run-1")
@@ -451,7 +453,11 @@ class GateApprovalTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "payload construction failure"):
                 prepare_plan_approval(
-                    self.repo, "run-1", "plan-gate", "plan-1", b"exact retained plan bytes"
+                    self.repo,
+                    "run-1",
+                    "plan-gate",
+                    "plan-1",
+                    b"exact retained plan bytes",
                 )
         reference = load_state(self.repo, "run-1")["plan_candidate_ref"]
         candidate = load_authority_record(
@@ -460,7 +466,9 @@ class GateApprovalTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(candidate).hexdigest(), reference["sha256"])
         self.assertEqual(load_authority_records(self.repo, "gate-approvals"), [])
 
-    def test_plan_approval_history_uses_exact_candidate_chain_after_run_loss(self) -> None:
+    def test_plan_approval_history_uses_exact_candidate_chain_after_run_loss(
+        self,
+    ) -> None:
         from kapisch_core._gate_approval import load_gate_approval
         from kapisch_core.advisory import propose_scope, publish_plan_approval
         from kapisch_core.storage import store_bundle
@@ -473,11 +481,17 @@ class GateApprovalTests(unittest.TestCase):
         )["gate_approval_ref"]
         pinned_path = self.repo / ".kapisch/v3/bundles" / f"{self.bundle_digest}.json"
         alternate = json.loads(pinned_path.read_bytes())
-        alternate["schemas"]["approval"]["description"] = "another compatible retained bundle"
+        alternate["schemas"]["approval"]["description"] = (
+            "another compatible retained bundle"
+        )
         store_bundle(self.repo, self.canonical_json(alternate))
 
         unrelated_ref = propose_scope(
-            self.repo, "unrelated-run", "unrelated-scope", "requirements", {"mode": "all"}
+            self.repo,
+            "unrelated-run",
+            "unrelated-scope",
+            "requirements",
+            {"mode": "all"},
         )
         unrelated_identity = {
             "origin_run_id": unrelated_ref.origin_run_id,
@@ -499,7 +513,11 @@ class GateApprovalTests(unittest.TestCase):
 
         unrelated_path.rmdir()
         propose_scope(
-            self.repo, "unrelated-run", "unrelated-scope", "requirements", {"mode": "all"}
+            self.repo,
+            "unrelated-run",
+            "unrelated-scope",
+            "requirements",
+            {"mode": "all"},
         )
         candidate_identity = {
             "origin_run_id": self.scope_ref["origin_run_id"],
@@ -587,7 +605,9 @@ class GateApprovalTests(unittest.TestCase):
                 yield
 
         with patch("kapisch_core._locking._locked", side_effect=mutate_before_lock):
-            with self.assertRaisesRegex(ValueError, "candidate is not current run anchor"):
+            with self.assertRaisesRegex(
+                ValueError, "candidate is not current run anchor"
+            ):
                 publish_plan_approval(self.repo, first, first_evidence)
 
         self.assertTrue(mutated)
@@ -656,7 +676,9 @@ class GateApprovalTests(unittest.TestCase):
             state["plan_candidate_ref"], first["subject"]["plan_candidate_ref"]
         )
 
-    def test_plan_recovery_never_selects_same_run_and_plan_with_other_candidate(self) -> None:
+    def test_plan_recovery_never_selects_same_run_and_plan_with_other_candidate(
+        self,
+    ) -> None:
         from kapisch_core._gate_approval import publish_gate_approval
         from kapisch_core.advisory import prepare_plan_approval, recover_plan_approval
         from kapisch_core.protocol import load_state
@@ -672,13 +694,19 @@ class GateApprovalTests(unittest.TestCase):
         )
         second_ref = second["subject"]["plan_candidate_ref"]
         self.assertNotEqual(first_ref, second_ref)
-        self.assertEqual(load_state(self.repo, "run-1")["plan_candidate_ref"], second_ref)
-        with self.assertRaisesRegex(ValueError, "no GateApproval exists for exact plan candidate"):
+        self.assertEqual(
+            load_state(self.repo, "run-1")["plan_candidate_ref"], second_ref
+        )
+        with self.assertRaisesRegex(
+            ValueError, "no GateApproval exists for exact plan candidate"
+        ):
             recover_plan_approval(self.repo, "run-1", "plan-1")
         first_record_bytes = load_authority_record(
             self.repo,
             "gate-approvals",
-            __import__("kapisch_core._gate_approval", fromlist=["_approval_id"])._approval_id(
+            __import__(
+                "kapisch_core._gate_approval", fromlist=["_approval_id"]
+            )._approval_id(
                 first, hashlib.sha256(self.canonical_json(first)).hexdigest()
             ),
         )
@@ -763,7 +791,9 @@ class GateApprovalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "human approval artifact is missing"):
             validate_plan_approval_candidate(self.repo, candidate_ref)
 
-    def test_historical_candidate_load_requires_transitive_acceptance_history(self) -> None:
+    def test_historical_candidate_load_requires_transitive_acceptance_history(
+        self,
+    ) -> None:
         from kapisch_core._gate_approval import (
             load_gate_approval,
             publish_gate_approval,
@@ -849,7 +879,9 @@ class GateApprovalTests(unittest.TestCase):
 
         payload = self._prepare_plan_approval()
         plan_ref = publish_plan_approval(
-            self.repo, payload, self._external_input(self._artifact(self._target(payload)))
+            self.repo,
+            payload,
+            self._external_input(self._artifact(self._target(payload))),
         )
         approval_ref = plan_ref["gate_approval_ref"]
         proposed = propose_scope(
@@ -865,11 +897,16 @@ class GateApprovalTests(unittest.TestCase):
         }
         publish_state(self.repo, "run-1", changed, expected_revision=state["revision"])
 
-        self.assertEqual(load_gate_approval(self.repo, approval_ref)["approval_id"], approval_ref["approval_id"])
+        self.assertEqual(
+            load_gate_approval(self.repo, approval_ref)["approval_id"],
+            approval_ref["approval_id"],
+        )
         with self.assertRaisesRegex(ValueError, "scope differs from current run scope"):
             promote_plan(self.repo, "run-1", "plan-1")
 
-    def test_milestone_candidate_retains_graph_scopes_and_dependency_binding(self) -> None:
+    def test_milestone_candidate_retains_graph_scopes_and_dependency_binding(
+        self,
+    ) -> None:
         from kapisch_core._gate_approval import load_gate_approval
         from kapisch_core._plan_candidate import (
             load_plan_approval_artifact,
@@ -907,13 +944,20 @@ class GateApprovalTests(unittest.TestCase):
                 "path": path,
                 "sha256": hashlib.sha256(scope_bytes).hexdigest(),
             }
-            nodes.append({
-                "node_id": node_id,
-                "scope": scope_ref_for_node,
-                "depends_on": [] if index == 1 else ["n-" + f"{1:032x}"],
-            })
+            nodes.append(
+                {
+                    "node_id": node_id,
+                    "scope": scope_ref_for_node,
+                    "depends_on": [] if index == 1 else ["n-" + f"{1:032x}"],
+                }
+            )
             scope_bytes_by_node[node_id] = scope_bytes
-        graph = {"protocol_version": 3, "run_id": run_id, "plan_id": "plan-1", "nodes": nodes}
+        graph = {
+            "protocol_version": 3,
+            "run_id": run_id,
+            "plan_id": "plan-1",
+            "nodes": nodes,
+        }
         graph_bytes = self.canonical_json(graph)
         graph_ref = {
             "path": "graphs/plan-1.json",
@@ -952,19 +996,29 @@ class GateApprovalTests(unittest.TestCase):
         self.assertEqual(len(execution["node_scope_refs"]), 2)
         self.assertNotIn("dependencies", execution)
         for item in execution["node_scope_refs"]:
-            self.assertEqual(item["scope_ref"], next(
-                node["scope"] for node in nodes if node["node_id"] == item["node_id"]
-            ))
+            self.assertEqual(
+                item["scope_ref"],
+                next(
+                    node["scope"]
+                    for node in nodes
+                    if node["node_id"] == item["node_id"]
+                ),
+            )
             self.assertEqual(
                 load_plan_approval_artifact(self.repo, item["retained_ref"]),
                 scope_bytes_by_node[item["node_id"]],
             )
 
         plan_ref = publish_plan_approval(
-            self.repo, payload, self._external_input(self._artifact(self._target(payload)))
+            self.repo,
+            payload,
+            self._external_input(self._artifact(self._target(payload))),
         )
         approval_ref = plan_ref["gate_approval_ref"]
-        changed_graph = {**graph, "nodes": [{**nodes[0]}, {**nodes[1], "depends_on": []}]}
+        changed_graph = {
+            **graph,
+            "nodes": [{**nodes[0]}, {**nodes[1], "depends_on": []}],
+        }
         (run_root / graph_ref["path"]).write_bytes(self.canonical_json(changed_graph))
         with self.assertRaises(ValueError):
             promote_plan(self.repo, run_id, "plan-1")
@@ -997,9 +1051,7 @@ class GateApprovalTests(unittest.TestCase):
         from kapisch_core._plan_candidate import load_plan_approval_candidate
 
         candidate, _ = load_plan_approval_candidate(self.repo, candidate_ref)
-        plan_bytes = load_authority_record(
-            self.repo, "plans", candidate["plan_sha256"]
-        )
+        plan_bytes = load_authority_record(self.repo, "plans", candidate["plan_sha256"])
         self.assertEqual(plan_bytes, b"exact retained plan bytes")
         self.assertEqual(candidate["plan_ref"]["plan_id"], "plan-1")
         self.assertEqual(record["payload"]["gate_kind"], "plan-approval")
@@ -1161,9 +1213,11 @@ class GateApprovalTests(unittest.TestCase):
         payload = self._prepare_plan_approval()
         next((self.repo / ".kapisch/v3/authority/scopes").glob("*.json")).unlink()
         with self.assertRaisesRegex(ValueError, "proposed scope record is missing"):
-            publish_gate_approval(self.repo,
-            payload,
-            self._external_input(self._artifact(self._target(payload))),)
+            publish_gate_approval(
+                self.repo,
+                payload,
+                self._external_input(self._artifact(self._target(payload))),
+            )
         self.assertFalse((self.repo / ".kapisch/v3/authority/gate-approvals").exists())
         self.assertFalse((self.repo / ".kapisch/v3/authority/human-artifacts").exists())
 
@@ -1435,17 +1489,27 @@ class GateApprovalTests(unittest.TestCase):
         with fault:
             with self.assertRaisesRegex(OSError, "run state directory sync failed"):
                 prepare_plan_approval(
-                    self.repo, "run-1", "plan-gate", "plan-1", b"exact retained plan bytes"
+                    self.repo,
+                    "run-1",
+                    "plan-gate",
+                    "plan-1",
+                    b"exact retained plan bytes",
                 )
             reference = load_state(self.repo, "run-1")["plan_candidate_ref"]
             first_syncs = syncs()
             with self.assertRaisesRegex(OSError, "run state directory sync failed"):
                 prepare_plan_approval(
-                    self.repo, "run-1", "plan-gate", "plan-1", b"exact retained plan bytes"
+                    self.repo,
+                    "run-1",
+                    "plan-gate",
+                    "plan-1",
+                    b"exact retained plan bytes",
                 )
             self.assertGreater(syncs(), first_syncs)
 
-        self.assertEqual(load_state(self.repo, "run-1")["plan_candidate_ref"], reference)
+        self.assertEqual(
+            load_state(self.repo, "run-1")["plan_candidate_ref"], reference
+        )
         self.assertEqual(load_authority_records(self.repo, "gate-approvals"), [])
 
     def test_plan_approval_syncs_anchor_before_retaining_gate_evidence(self) -> None:
@@ -1489,7 +1553,9 @@ class GateApprovalTests(unittest.TestCase):
                     raise OSError("gate approval directory sync failed")
             original_sync(descriptors)
 
-        return patch("kapisch_core.storage._sync_hierarchy", side_effect=sync), lambda: calls
+        return patch(
+            "kapisch_core.storage._sync_hierarchy", side_effect=sync
+        ), lambda: calls
 
     def test_plan_approval_retry_resyncs_visible_gate_approval(self) -> None:
         from kapisch_core.advisory import publish_plan_approval

@@ -226,7 +226,9 @@ class BundleTests(unittest.TestCase):
     def test_bundle_schema_sets_are_closed_and_contract_separated(self) -> None:
         from kapisch_core.bundle import canonical_json, verify_bundle
 
-        legacy = (ROOT / "tests/conformance/fixtures/v3/legacy-bundle.json").read_bytes()
+        legacy = (
+            ROOT / "tests/conformance/fixtures/v3/legacy-bundle.json"
+        ).read_bytes()
         legacy_bundle = verify_bundle(legacy, hashlib.sha256(legacy).hexdigest())
         self.assertNotIn("authority_contract", legacy_bundle.payload)
         current = json.loads((ROOT / "core/dist/core-bundle.json").read_bytes())
@@ -504,7 +506,9 @@ class BundleTests(unittest.TestCase):
         self.assertFalse(supports_review_evidence(weak))
         self.assertTrue(supports_review_evidence(current))
         self.assertEqual(current.payload["review_contract"], "review-evidence/1")
-        self.assertEqual(current.payload["review_schema_variant"], "review-invocation/1")
+        self.assertEqual(
+            current.payload["review_schema_variant"], "review-invocation/1"
+        )
 
     def test_review_result_ref_is_closed_and_operation_bound(self) -> None:
         from kapisch_core._validation_schema import _validate_schema
@@ -524,10 +528,28 @@ class BundleTests(unittest.TestCase):
         _validate_schema(run, "run", bundle)
         for mutation in (
             {"review_result_ref": None},
-            {"review_result_ref": {operation_id: {"path": "wrong", "sha256": "b" * 64}}},
+            {
+                "review_result_ref": {
+                    operation_id: {"path": "wrong", "sha256": "b" * 64}
+                }
+            },
             {"review_result_ref": {"op-x": {"path": "wrong", "sha256": "b" * 64}}},
-            {"review_result_ref": {operation_id: {"path": run["review_result_ref"][operation_id]["path"], "sha256": "B" * 64}}},
-            {"review_result_ref": {operation_id: {"path": run["review_result_ref"][operation_id]["path"], "sha256": "b" * 64 + "\n"}}},
+            {
+                "review_result_ref": {
+                    operation_id: {
+                        "path": run["review_result_ref"][operation_id]["path"],
+                        "sha256": "B" * 64,
+                    }
+                }
+            },
+            {
+                "review_result_ref": {
+                    operation_id: {
+                        "path": run["review_result_ref"][operation_id]["path"],
+                        "sha256": "b" * 64 + "\n",
+                    }
+                }
+            },
         ):
             invalid = {**run, **mutation}
             with self.assertRaises(ValueError):
@@ -604,9 +626,7 @@ class BundleTests(unittest.TestCase):
         ] = {"[": {"type": "object"}}
         malformed_bytes = canonical_json(malformed)
         with self.assertRaises(ValueError):
-            verify_bundle(
-                malformed_bytes, hashlib.sha256(malformed_bytes).hexdigest()
-            )
+            verify_bundle(malformed_bytes, hashlib.sha256(malformed_bytes).hexdigest())
 
     def test_bundle_is_canonical_and_verified_by_whole_byte_digest(self) -> None:
         from kapisch_core.bundle import compile_bundle, verify_bundle
@@ -923,7 +943,9 @@ class BundleTests(unittest.TestCase):
             )
             self.assertEqual(after_schema, compile_bundle(source))
 
-    def test_plan_approval_candidate_schema_is_closed_and_exactly_referenced(self) -> None:
+    def test_plan_approval_candidate_schema_is_closed_and_exactly_referenced(
+        self,
+    ) -> None:
         from kapisch_core.bundle import compile_bundle
 
         bundle = json.loads(compile_bundle(ROOT / "core"))
@@ -933,9 +955,16 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(
             set(candidate["required"]),
             {
-                "protocol_version", "candidate_contract", "run_id", "gate_id",
-                "plan_ref", "plan_sha256", "scope_ref", "bundle_digest",
-                "authority_basis", "execution_binding",
+                "protocol_version",
+                "candidate_contract",
+                "run_id",
+                "gate_id",
+                "plan_ref",
+                "plan_sha256",
+                "scope_ref",
+                "bundle_digest",
+                "authority_basis",
+                "execution_binding",
             },
         )
         self.assertFalse(candidate["additionalProperties"])
@@ -946,12 +975,14 @@ class BundleTests(unittest.TestCase):
         candidate_ref = approval["$defs"]["plan_candidate_ref"]
         self.assertEqual(set(candidate_ref["required"]), {"path", "sha256"})
         plan_subject = next(
-            subject for subject in approval["$defs"]["subject"]["oneOf"]
+            subject
+            for subject in approval["$defs"]["subject"]["oneOf"]
             if subject.get("required") == ["plan_candidate_ref"]
         )
         self.assertFalse(plan_subject["additionalProperties"])
         milestone = next(
-            variant for variant in candidate["properties"]["execution_binding"]["oneOf"]
+            variant
+            for variant in candidate["properties"]["execution_binding"]["oneOf"]
             if variant.get("properties", {}).get("mode", {}).get("const") == "milestone"
         )
         self.assertEqual(

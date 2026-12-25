@@ -598,6 +598,27 @@ def test_required_capability_must_be_supported_and_explained(tmp_path):
             validate_acceptance(tmp_path, RUN_REF, capabilities={"write": capability})
 
 
+def test_single_task_rejects_review_field_on_task_and_workorder(tmp_path):
+    _, _ = fixture(tmp_path)
+    run_path = _reset_to_unclaimed(tmp_path)
+    work_path = tmp_path / RUN_DIR / "workorder.json"
+    original = work_path.read_text()
+    for holder in ((), ("task",)):
+        for value in (None, {}, {"lenses": ["code_quality"], "exceptions": "none"}):
+            work = json.loads(original)
+            target = work[holder[0]] if holder else work
+            target["review"] = value
+            raw = json.dumps(work, sort_keys=True).encode()
+            work_path.write_bytes(raw)
+            run = json.loads(run_path.read_text())
+            run["workorder_digest"] = hashlib.sha256(raw).hexdigest()
+            run_path.write_text(json.dumps(run, sort_keys=True))
+            with _raises(
+                ContractError, match="review requirements require an expanded Run"
+            ):
+                validate_run(tmp_path, RUN_REF)
+
+
 def test_portable_reference_cannot_escape_root_through_symlink(tmp_path):
     _, _ = fixture(tmp_path)
     outside = tmp_path.parent / "outside.json"

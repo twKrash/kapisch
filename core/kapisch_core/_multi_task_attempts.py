@@ -25,8 +25,10 @@ from ._multi_task_schema import (
 from ._multi_task_schema import OUTSIDE_TARGETS as _OUTSIDE_TARGETS
 from ._multi_task_store import Attempt, RunPaths, Stored, TaskRecords, slot_number
 from ._protocol_formats import is_capability_supported, is_sha256_digest
+from ._review_decisions import _is_binding
 from ._task_artifacts import _REF, ContractError, _is_commit, _required_id
 from ._task_governing_inputs import merge_governing_inputs
+from .review_report import REVIEW_LENSES
 
 RESULT_STATUSES = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
 # Only these may be followed by a retry. A cancelled attempt is never retried: the
@@ -47,6 +49,7 @@ BINDING_MOVED_BACK = "retry binds an earlier WorkOrder or gate"
 DUPLICATE_ATTEMPT = "attempt identity is not unique in the Run"
 WORKSPACE_OCCUPIED = "workspace is occupied by an open claim"
 
+_REMEDIATION = "review_remediation"
 _CLAIM_FIELDS = frozenset(
     {
         "run_id",
@@ -84,7 +87,8 @@ _ATTEMPT_ID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
 _SLOT = re.compile(r"[1-9][0-9]*")
-_Bound = tuple[int, int]  # (WorkOrder revision slot, gate slot; 0 for no gate)
+# (WorkOrder revision slot, gate slot, review prefix); 0 for no gate or no review.
+_Bound = tuple[int, int, int]
 _Index = dict[tuple[str, str], Stored]  # (ref, digest) -> WorkOrder revision
 
 
@@ -142,13 +146,32 @@ def _valid_workspace_id(value: Any) -> bool:
     return True
 
 
+def valid_remediation(value: Any) -> bool:
+    """The exact shape of a claim's ``review_remediation``."""
+    return (
+        type(value) is dict
+        and value.keys() == {"lens", "report", "decision"}
+        and type(value["lens"]) is str
+        and value["lens"] in REVIEW_LENSES
+        and _is_binding(value["report"])
+        and _is_binding(value["decision"])
+    )
+
+
 def _valid_claim(run: RunPaths, task_id: str, slot: int, claim: dict[str, Any]) -> bool:
     # Slot 1 has no ``retry_of``; every later slot links its predecessor, and binds
     # releases when that reported effects (``validate_releases`` checks them).
     fields = _CLAIM_FIELDS if slot == 1 else _CLAIM_FIELDS | {"retry_of"}
-    optional = set() if slot == 1 else {_EFFECT_RELEASES}
+    optional = {"review_seq"}
+    if slot > 1:
+        optional |= {_EFFECT_RELEASES, _REMEDIATION}
+    if _REMEDIATION in claim and not valid_remediation(claim[_REMEDIATION]):
+        return False
+    review_seq = claim.get("review_seq", 1)
     return (
         set(claim) - optional == fields
+        and type(review_seq) is int
+        and review_seq >= 1
         and _claim_identity(run, task_id, slot, claim)
         and claim["mode"] in REPOSITORY_MODES
         and all(
@@ -356,7 +379,7 @@ def _check_claim(
     seen.add(record["attempt_id"])
     gate = _gate_slot(run, record)
     assert gate is not None  # _valid_claim accepted the binding
-    return slot_number(work), gate
+    return slot_number(work), gate, record.get("review_seq", 0)
 
 
 def _check_successor(
@@ -366,9 +389,11 @@ def _check_successor(
     bound: _Bound,
     previous_bound: _Bound,
 ) -> None:
-    """A retry follows a failed or interrupted result and keeps its baseline."""
+    """A retry follows a failed or interrupted result, or a success a review
+    remediation names, and keeps its baseline."""
     result = previous.result
-    if result is None or result.record["status"] not in RETRYABLE_STATUSES:
+    followed = ("succeeded",) if _REMEDIATION in claim.record else RETRYABLE_STATUSES
+    if result is None or result.record["status"] not in followed:
         raise ContractError(f"{NOT_RETRYABLE}: {task_id}")
     # The digest is over the raw bytes of the stored result, never a re-encoding.
     if claim.record["retry_of"] != {"ref": result.ref, "digest": result.digest}:

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ._review_decisions import REVIEW_DECISION_TYPES, validate_review_decision_shape
 from ._task_artifacts import (
     _DIGEST,
     ContractError,
@@ -97,6 +98,7 @@ def _validate_decision_authorization(decision: dict[str, Any]) -> None:
             "approval",
             "risk_acceptance",
             "external_effect_authorization",
+            *REVIEW_DECISION_TYPES,
         }
         or not isinstance(source, str)
         or source
@@ -157,6 +159,8 @@ def _validate_decision_fields(
         if field in decision:
             _required_text(decision, field, "decision " + field)
     _validated_historical_inputs(decision.get("governing_inputs"))
+    if decision["decision_type"] in REVIEW_DECISION_TYPES:
+        validate_review_decision_shape(decision)
 
 
 def _load_decision(

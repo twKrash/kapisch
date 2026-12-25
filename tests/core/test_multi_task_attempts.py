@@ -390,6 +390,7 @@ class SnapshotGateTests(ChainCase):
             tasks=load_tasks(self.paths),
             revisions=load_numbered(self.paths, "workorders"),
             decisions=decision_records(self.paths),
+            reviews=[],
         )
 
     def check(self, history: SimpleNamespace, *gates: Any) -> None:

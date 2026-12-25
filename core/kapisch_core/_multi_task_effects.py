@@ -205,6 +205,10 @@ def validate_releases(
 
 
 def release_decision_ids(claim: Stored) -> set[str]:
-    """Ids of the decisions a validated claim names in ``effect_releases``."""
-    refs = (PurePosixPath(e["ref"]) for e in claim.record.get(_EFFECT_RELEASES, []))
+    """Ids of the decisions a validated claim consumed: ``effect_releases`` and
+    the direction of its ``review_remediation``."""
+    named = [e["ref"] for e in claim.record.get(_EFFECT_RELEASES, [])]
+    if fix := claim.record.get("review_remediation"):
+        named.append(fix["decision"]["ref"])
+    refs = map(PurePosixPath, named)
     return {ref.stem for ref in refs if ref.parent.name == "decisions"}
