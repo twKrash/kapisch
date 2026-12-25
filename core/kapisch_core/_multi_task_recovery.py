@@ -167,14 +167,16 @@ def _review_view(
     # gate would find, without that gate's citations.
     fresh = task_review_blockers(snap, task_id, new_gate=True) or []
     found = {blocker for _, blocker in fresh}
-    rejected = bool(found & {REVIEW_FAILED, REVIEW_INCONCLUSIVE})
+    # An inconclusive review needs another review, unless no gate can accept the result.
+    out_of_scope = bool(tip.result.record.get("scope_violations"))
+    rejected = REVIEW_FAILED in found or (out_of_scope and REVIEW_INCONCLUSIVE in found)
     decided, view = _fix_view(snap, records, tip, rejected)
     if decided:
         return view or _authority_view(snap, records, tip, head, task)
     # No gate can accept an out-of-scope result, so no review step helps it.
-    if tip.result.record.get("scope_violations"):
+    if out_of_scope:
         return None
-    if found & {REVIEW_MISSING, REVIEW_NOT_INDEPENDENT}:
+    if found & {REVIEW_MISSING, REVIEW_NOT_INDEPENDENT, REVIEW_INCONCLUSIVE}:
         return _view(False, AWAITING_REVIEW, RECORD_REVIEW)
     if REVIEW_OVERRIDE_REQUIRED in found:
         return _view(False, AWAITING_OVERRIDE, REASSESS_OR_DECIDE)

@@ -22,6 +22,7 @@ from ._task_governing_inputs import (
     _validated_governing_inputs,
 )
 
+SINGLE_TASK_REVIEW = "review requirements require an expanded Run"
 _ORIGINAL_GOVERNING_INPUTS = "original_governing_inputs"
 _APPLICABILITY_CONTROL_FIELDS = ("result", "reason")
 _APPLICABILITY_RESULTS = frozenset(
@@ -158,7 +159,7 @@ def _validate_workorder(
     if not isinstance(task, dict):
         raise ContractError("work order must contain one task")
     if "review" in work or "review" in task:
-        raise ContractError("review requirements require an expanded Run")
+        raise ContractError(SINGLE_TASK_REVIEW)
     _required_id(task, "task_id", "task identity")
     _required_id(work, "workorder_id", "work order identity")
     _validate_governing_inputs(source_root, work.get("governing_inputs"))

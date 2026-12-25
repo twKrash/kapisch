@@ -227,11 +227,16 @@ class PackageTests(unittest.TestCase):
         from kapisch_core import _multi_task_execution as execution
         from kapisch_core import _multi_task_outputs as outputs
         from kapisch_core import _multi_task_records as records
+        from kapisch_core import _multi_task_review_flow as review_flow
+        from kapisch_core import _multi_task_review_gate as review_gate
+        from kapisch_core import _multi_task_reviews as review_slots
         from kapisch_core import _multi_task_schema as schema
         from kapisch_core import _multi_task_snapshot as snapshot
         from kapisch_core import _multi_task_status as status
         from kapisch_core import _multi_task_store as store
-        from kapisch_core import multi_task
+        from kapisch_core import _review_decisions as review_decisions
+        from kapisch_core import _task_authority as authority
+        from kapisch_core import multi_task, review_report
 
         self.assertEqual(
             contract["envelope"],
@@ -258,6 +263,12 @@ class PackageTests(unittest.TestCase):
             "status": status,
             "outputs": outputs,
             "execution": execution,
+            "authority": authority,
+            "review_decisions": review_decisions,
+            "review_flow": review_flow,
+            "review_gate": review_gate,
+            "review_report": review_report,
+            "review_slots": review_slots,
         }
         self.assertEqual(
             contract["diagnostics"],
@@ -268,7 +279,7 @@ class PackageTests(unittest.TestCase):
                     if name.isupper()
                     and not name.startswith("_")
                     and isinstance(value, str)
-                    and name != "FORMAT"
+                    and name not in ("FORMAT", "REVIEW_REPORT_VERSION")
                 }
                 for label, module in sorted(modules.items())
             },
@@ -295,6 +306,14 @@ class PackageTests(unittest.TestCase):
         for producer in contract["records"].values():
             self.assertIn(producer, multi_task.__all__)
             self.assertTrue(callable(getattr(multi_task, producer)))
+        # The documented decision scope is text a publisher accepts as written.
+        examples = re.findall(
+            r"<!-- review-scope-example -->\s*```json\n(.*?)\n```", text, re.DOTALL
+        )
+        self.assertEqual(len(examples), 1)
+        review_decisions.review_decision_scope(
+            {"decision_type": "review_remediation", "scope": examples[0]}
+        )
 
 
 if __name__ == "__main__":

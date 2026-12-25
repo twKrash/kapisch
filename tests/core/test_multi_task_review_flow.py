@@ -385,13 +385,34 @@ class RecoveryTests(FlowCase):
         result = self.finish("a")
         excepted = self.review(result, verdict="fail", findings=[finding()])
         self.direction("r1", "review_exception", excepted, LENS, finding_ids=["F1"])
-        for verdict in ("fail", "inconclusive"):
+        for verdict, step in (
+            ("fail", ("review_remediation_required", "reassess_or_decide")),
+            ("inconclusive", ("review_missing", "record_review_report")),
+        ):
             with self.subTest(verdict=verdict):
                 self.review(result, lens=OTHER, verdict=verdict)
-                self.assertEqual(
-                    self.recovery()[:2],
-                    ("review_remediation_required", "reassess_or_decide"),
-                )
+                self.assertEqual(self.recovery()[:2], step)
+
+    def test_inconclusive_asks_for_a_re_review_unless_a_fix_is_directed(
+        self,
+    ) -> None:
+        self.reviewed_graph()
+        result = self.run_task("a")
+        unsettled = self.review(result, verdict="inconclusive")
+        self.assertEqual(
+            self.recovery()[:2], ("review_missing", "record_review_report")
+        )
+        self.direction("r1", "review_remediation", unsettled, LENS)
+        state = self.status()["tasks"]["a"]
+        self.assertTrue(state["retry_eligible"])
+        self.assertEqual(state["next_action"], "retry_task")
+
+    def test_non_independent_failure_asks_for_a_re_review(self) -> None:
+        self.reviewed_graph()
+        self.review(self.run_task("a"), verdict="fail", independent=False)
+        self.assertEqual(
+            self.recovery()[:2], ("review_missing", "record_review_report")
+        )
 
     def test_dispute_overlapping_an_exception_still_asks_for_a_gate(self) -> None:
         self.reviewed_graph("blocking_p2")
@@ -468,6 +489,10 @@ class RecoveryTests(FlowCase):
         self.assertEqual(self.recovery()[:2], ("not_retryable", None))
         with self.assertRaisesRegex(ContractError, "scope violations"):
             self.gate("a", cited=(citation(LENS, report),))
+        self.review(result, verdict="inconclusive")
+        self.assertEqual(
+            self.recovery()[:2], ("review_remediation_required", "reassess_or_decide")
+        )
 
 
 class WatermarkTests(FlowCase):

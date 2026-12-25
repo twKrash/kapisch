@@ -299,13 +299,26 @@ A task with `review` releases its dependants and completion only when the latest
 
 **Dispositions.** A pass with no earlier failure needs none. A pass after a `fail` of the same result and lens needs `review_override`, in every gate that selects it. An `inconclusive` or missing review cannot be excepted, disputed or overridden. A `fail` needs `review_dispute` for reviewer errors and, for the blockers left, one `review_exception` covering exactly them: each P2, `restriction: none`, and the task declaring `exceptions: blocking_p2`. P0 and restricted findings can be neither excepted nor disputed, and P1 only disputed.
 
-**Decisions.** The four types (`review_remediation`, `review_exception`, `review_override`, `review_dispute`) are human decisions published with `publish_multi_task_decision`, answer `authorize`. `subject` is `review report <ref> sha256:<digest>`. `scope` is canonical JSON of exactly `task_id`, `result` (`ref`, `digest`), `lens`, plus `finding_ids` (sorted; exception and dispute), `failed_report` (override) and `reason` (override and dispute). Publication checks them against the stored reports.
+**Decisions.** The four types (`review_remediation`, `review_exception`, `review_override`, `review_dispute`) are human decisions published with `publish_multi_task_decision`. Build `subject`, `scope` and `answer` with `kapisch_core.multi_task.review_decision_request`; publication compares the exact text and the stored reports. `answer` is `authorize`. For an override, `subject` is the later pass and `failed_report` the latest earlier `fail`. After a restart, write the same text by hand. A refusal authorizes nothing: record it as an ordinary `answer` decision.
+
+`subject` is `review report <ref> sha256:<digest>`. `scope` holds exactly `task_id`, `result` (`ref`, `digest`), `lens`, plus `finding_ids` (sorted; exception and dispute), `failed_report` (`ref`, `digest`; override) and `reason` (override and dispute). It is written as `json.dumps(scope, sort_keys=True, separators=(",", ":"))`, with no spaces and no trailing newline:
+
+<!-- review-scope-example -->
+```json
+{"lens":"testing_verification","result":{"digest":"0000000000000000000000000000000000000000000000000000000000000000","ref":".kapisch/runs/6f1c2b9e-8a43-4d0e-9c51-2f7b6a1d4e08/tasks/A/results/1.json"},"task_id":"A"}
+```
+
+Unlike other decision types, these four refuse unknown keys. Beyond the listed `scope` fields, a decision holds `decision_id`, `run_id`, `question_id`, `question`, `answer`, `subject`, `scope`, `decision_type`, `source_kind` and `governing_inputs`, and may hold `source_ref`, `approving_party` and `supersedes`.
 
 **Later reports.** A newer `fail` or `inconclusive` on a required lens of an accepted result blocks new claims of every descendant and completion until a new gate judges it; an intervening pass does not clear it. A superseded consumed decision does the same. Claims already published stay valid and can record results.
+
+**Recording reports.** Record every report a reviewer returns, `fail` and `inconclusive` included, before asking for another review of the same result. The override rule, the later-report block and remediation see only recorded reports. After a `fail`, only a human may ask for another review of that result and lens, even after a later `inconclusive`.
 
 **Remediation.** `retry_task` takes `review_remediation`: exactly `lens`, `report` and `decision` (bindings). A `succeeded` result is retried only with it: a required lens, a non-pass report of that result (not necessarily the latest), the current exact `review_remediation` decision, no claim of a task depending on this one (removed tasks count; a claimed transitive dependant implies a claimed direct one), and the three-attempt cap. The other retry checks apply unchanged, including the original `base_commit` as the checkout HEAD; no work is reset. The claim stores the binding. A failed or interrupted fix is retried the ordinary way, without it.
 
 **Status and recovery.** A reviewed succeeded task adds `review_blockers` (diagnostics in lens order; empty means accepted); descendants list them in `blocking_reasons`. Recovery rows for such a tip, after rows 1 to 5:
+
+A rejected lens is one whose latest report is an independent `fail` that no current exception or dispute settles. For a result with scope violations an independent `inconclusive` counts too, because no gate accepts that result.
 
 | Condition | `retry_blocker` | `next_action` |
 | --- | --- | --- |
@@ -313,7 +326,7 @@ A task with `review` releases its dependants and completion only when the latest
 | Rejected lens, attempt cap reached | `exhausted` | `remove_task` |
 | Rejected lens, no current remediation direction | `review_remediation_required` | `reassess_or_decide` |
 | Direction and the other retry rows pass | `null` (eligible) | `retry_task` |
-| Missing or non-independent review | `review_missing` | `record_review_report` |
+| Missing, non-independent or inconclusive review | `review_missing` | `record_review_report` |
 | Latest pass has an unconfirmed earlier failure | `review_override_required` | `reassess_or_decide` |
 | Evidence needs an accepting or replacing gate | `review_gate_required` | `publish_gate` or `publish_report_and_gate` |
 
@@ -330,6 +343,8 @@ A task with `review` releases its dependants and completion only when the latest
 | `review_blockers` and recovery fields | status derivation, never authority |
 
 A Run with no review requirement and no reports writes none of these fields and keeps its earlier record bytes.
+
+**Limits.** The kernel cannot detect a report that was never recorded, a false `provenance` value, a reviewed tree that differs from the result, or a separate task that does the same work without depending on the reviewed one.
 
 ### Machine-checkable multi-task contract
 
@@ -389,6 +404,50 @@ A Run with no review requirement and no reports writes none of these fields and 
     ]
   },
   "diagnostics": {
+    "review_slots": {
+      "review_result_mismatch": "review does not bind a stored attempt result",
+      "review_revision_mismatch": "review revision does not match the claimed baseline",
+      "invalid_review_sequence": "invalid review sequence"
+    },
+    "review_report": {
+      "invalid_review_report": "invalid review report",
+      "unsupported_review_version": "unsupported review report version",
+      "invalid_review_target": "invalid review target",
+      "invalid_review_lens": "invalid review lens",
+      "invalid_review_finding": "invalid review finding",
+      "inconsistent_review_verdict": "inconsistent review verdict",
+      "invalid_review_provenance": "invalid review provenance"
+    },
+    "review_gate": {
+      "invalid_review_decision": "invalid review decision",
+      "invalid_review_bindings": "invalid gate review bindings",
+      "review_not_independent": "review is not independent",
+      "review_failed": "required review failed",
+      "review_inconclusive": "required review is inconclusive",
+      "review_override_required": "review override is required",
+      "review_decision_stale": "review decision is not current",
+      "review_exception_prohibited": "review exception is prohibited",
+      "review_dispute_prohibited": "review dispute is prohibited",
+      "review_missing": "required review is missing",
+      "review_stale": "review is not current"
+    },
+    "review_flow": {
+      "review_decision_stale": "review decision is not current",
+      "review_failed": "required review failed",
+      "review_inconclusive": "required review is inconclusive",
+      "review_missing": "required review is missing",
+      "review_not_independent": "review is not independent",
+      "review_override_required": "review override is required",
+      "review_gate_required": "a new review gate is required",
+      "review_remediation_required": "review remediation direction is required",
+      "review_dependent_claimed": "a dependent of the rejected result is already claimed"
+    },
+    "review_decisions": {
+      "invalid_review_decision": "invalid review decision"
+    },
+    "authority": {
+      "single_task_review": "review requirements require an expanded Run"
+    },
     "attempts": {
       "invalid_claim": "invalid claim record",
       "invalid_result": "invalid result record",

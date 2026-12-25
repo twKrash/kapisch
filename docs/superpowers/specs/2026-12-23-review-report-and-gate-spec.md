@@ -707,10 +707,12 @@ Recovery retains the first-matching-row approach in `_multi_task_recovery.py:68â
 | Rejected required lens, attempt cap reached | false | `exhausted` | `remove_task` |
 | Rejected required lens, no current exact remediation direction | false | `review_remediation_required` | `reassess_or_decide` |
 | Exact remediation direction and all existing persisted retry checks pass | true | null | `retry_task` |
-| Missing required review | false | `review_missing` | `record_review_report` |
+| Missing, non-independent or inconclusive required review | false | `review_missing` | `record_review_report` |
 | Latest pass has an earlier unconfirmed failure | false | `review_override_required` | `reassess_or_decide` |
 | Usable review evidence needs an accepting or replacement gate | false | `review_gate_required` | existing `publish_gate` or `publish_report_and_gate` selection |
 | Accepted, current result with no pending review work | false | `not_retryable` | null |
+
+A rejected lens has an independent `fail` that no current exception or dispute settles; for a result with scope violations an independent `inconclusive` counts too.
 
 For several lenses, use any required non-pass with a usable exact remediation direction to establish a possible retry; the actual request must still identify the chosen report and decision. A missing review alone is not remediation authority. Prefer reviewing/recording a valid accepting gate over recommending a fix when the gate already lawfully accepts the unchanged result. A disposition is not itself a direction to fix it.
 
