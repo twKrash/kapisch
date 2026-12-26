@@ -389,6 +389,7 @@ class SnapshotGateTests(ChainCase):
         return SimpleNamespace(
             tasks=load_tasks(self.paths),
             revisions=load_numbered(self.paths, "workorders"),
+            applicability=load_numbered(self.paths, "applicability"),
             decisions=decision_records(self.paths),
             reviews=[],
         )
@@ -407,7 +408,7 @@ class SnapshotGateTests(ChainCase):
         history = self.validated()
         self.check(history)
         with mock.patch.object(
-            _multi_task_snapshot, "_superseded_at_claim", return_value={"d1"}
+            _multi_task_snapshot.Precedence, "superseded", return_value={"d1"}
         ):
             with self.assertRaisesRegex(ContractError, "^invalid claim record: A$"):
                 self.check(history)

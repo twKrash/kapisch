@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
-from pathlib import PurePosixPath
 from typing import Any
 
 from ._multi_task_store import Attempt, RunPaths, Stored, TaskRecords, slot_number
@@ -202,13 +201,3 @@ def validate_releases(
             if not _valid_releases(attempt.claim, previous, decisions):
                 raise ContractError(f"{INVALID_RELEASE}: {task_id}")
             previous = attempt
-
-
-def release_decision_ids(claim: Stored) -> set[str]:
-    """Ids of the decisions a validated claim consumed: ``effect_releases`` and
-    the direction of its ``review_remediation``."""
-    named = [e["ref"] for e in claim.record.get(_EFFECT_RELEASES, [])]
-    if fix := claim.record.get("review_remediation"):
-        named.append(fix["decision"]["ref"])
-    refs = map(PurePosixPath, named)
-    return {ref.stem for ref in refs if ref.parent.name == "decisions"}
