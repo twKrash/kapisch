@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import count
 from typing import Any
 
 from kapisch_core import multi_task
@@ -15,6 +16,10 @@ def requirement(*lenses: str, exceptions: str = "none") -> dict[str, Any]:
 
 def binding(stored: Any) -> dict[str, str]:
     return {"ref": stored.ref, "digest": stored.digest}
+
+
+# Each review run leaves its own evidence, so two runs never share bytes.
+_RUNS = count(1)
 
 
 class ReviewCase(MultiTaskCase):
@@ -45,6 +50,7 @@ class ReviewCase(MultiTaskCase):
             independent=independent,
         )
         report["findings"] = list(findings or [])
+        report["verification_done"] = [f"focused suite, run {next(_RUNS)}"]
         return report
 
     def review(self, result: Any, **fields: Any) -> Any:

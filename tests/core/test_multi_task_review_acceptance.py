@@ -257,10 +257,13 @@ class CrashAndOrderTests(AcceptanceCase):
             real(*args)
             raise RuntimeError("response lost")
 
+        report = self.report_for(self.result)
         with mock.patch.object(_multi_task_review_publication, "publish", lost):
             with self.assertRaises(RuntimeError):
-                self.review(self.result)
+                self.api("record_review_report", report)
         self.assert_cold_boundary()
+        resubmitted = self.api("record_review_report", report)
+        self.assertTrue(resubmitted.ref.endswith("/reviews/1.json"))
         self.assertTrue(self.review(self.result).ref.endswith("/reviews/2.json"))
 
     def test_review_scratch_is_not_a_published_slot(self) -> None:

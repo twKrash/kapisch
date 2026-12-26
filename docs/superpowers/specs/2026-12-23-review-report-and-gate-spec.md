@@ -322,7 +322,7 @@ Publication:
 
 A report may describe a historical stored result, an unsuccessful attempt, an unrequired lens or a non-independent review. Such evidence is not automatically eligible. A report for another result cannot supersede the review of this result.
 
-An explicit second call is another report, even if its content is identical. A caller recovering an ambiguous publication must inspect persisted records rather than blindly append. A closed Run refuses publication, including identical content.
+A call whose bytes match the current report on that result for every lens it names returns the existing slot and writes nothing. Before publishing, the caller notes the stored reports (status `records.reviews`). After a lost response it reads them again (`load_review_report`): a matching report published since then means the publication succeeded. Otherwise it may resubmit only if no report published since then covers an overlapping lens of that result; reports already in the noted inventory do not prevent this. If one does, or the noted inventory is lost so order cannot be established, it does not resubmit, because an old return could become the latest evidence. A closed Run refuses publication, including identical content.
 
 ### 5.2 Storage and loading
 
@@ -440,7 +440,7 @@ Use the existing lineage algorithm. A superseder known to precede a transition i
 
 Completion `decision_set` remains the current, sorted, complete set of decision IDs and digests. Historical completion validation must include every review disposition and remediation decision its gate and accounted attempts consumed, and their supersession closure, in addition to existing requirements. No new decision-set format.
 
-`multi_task` exports `review_decision_request` so a coordinator obtains the exact `subject`, `scope` and `answer` text instead of reconstructing it.
+`multi_task` exports `review_decision_request` so a coordinator obtains the exact `subject`, `scope` and `answer` text instead of reconstructing it. It also exports `load_review_report`, which returns the stored report a `{ref, digest}` binding names, and `multi_task_status` lists those bindings per required lens as `review_evidence`, so a restarted coordinator needs no file reading or hashing of its own.
 
 ## 7. Gate format and evaluation
 
@@ -712,7 +712,7 @@ Recovery retains the first-matching-row approach in `_multi_task_recovery.py:68â
 | Usable review evidence needs an accepting or replacement gate | false | `review_gate_required` | existing `publish_gate` or `publish_report_and_gate` selection |
 | Accepted, current result with no pending review work | false | `not_retryable` | null |
 
-A rejected lens has an independent `fail` that no current exception or dispute settles; for a result with scope violations an independent `inconclusive` counts too.
+A rejected lens is one whose latest report is an independent `fail` that no current exception or dispute settles. An independent `inconclusive` counts too when an earlier report on the same result and lens failed, or when the result has scope violations, because no gate accepts that result.
 
 For several lenses, use any required non-pass with a usable exact remediation direction to establish a possible retry; the actual request must still identify the chosen report and decision. A missing review alone is not remediation authority. Prefer reviewing/recording a valid accepting gate over recommending a fix when the gate already lawfully accepts the unchanged result. A disposition is not itself a direction to fix it.
 
@@ -725,7 +725,7 @@ Update the producer table in `core/contracts/task-first.md` with these entries a
 | Durable fact | Sole producer | Earlier authority / consumers |
 |---|---|---|
 | Task `review` | Coordinator's approved WorkOrder revision producer | Approval and task schema; frozen by first claim; consumed by gate, retry and replay |
-| Original review target, verdicts, findings, verification and provenance | Reviewer | Existing result and reviewed revision or standalone targets; supplied to the core |
+| Original review target, verdicts, findings, verification and provenance | Reviewer; `provenance` values are stated by the host adapter in the invocation | Existing result and reviewed revision or standalone targets; supplied to the core |
 | Review path, slot, immutable bytes and stored digest | `record_review_report` | Existing attempt result; consumed by review decisions, gates and remediation claims |
 | Human direction, continuation exception, override or dispute | Human, recorded through `publish_multi_task_decision` | Previously stored report(s); consumed by exact gate/claim binding |
 | Gate review citations | Coordinator through `record_gate` | Existing aggregation, result, reviews and decisions; consumed by claim and completion validation |
@@ -738,7 +738,7 @@ No report producer writes a gate, no gate producer writes HumanDecisions, and no
 
 ## 13. Compatibility and acceptance
 
-Retain `multi_task_dag_v1` (`_multi_task_records.py:46`). Do not bump or migrate it. An old Run without review records has effective watermark zero, absent review fields, the same serialized WorkOrders, claims, results, gates and Outcome, and the same status/recovery output. Do not create an empty `reviews/` directory on paths that publish no review.
+Retain `multi_task_dag_v1` (`_multi_task_records.py:46`). Do not bump or migrate it. An old Run without review records has effective watermark zero, absent review fields, the same serialized WorkOrders, claims, results, gates and Outcome: the stored bytes of a review-free Run are unchanged. Derived status only gains keys (`records`, and `attempts` on claimed tasks); it is a view, not stored authority. Do not create an empty `reviews/` directory on paths that publish no review.
 
 Keep old HumanDecision field behavior and all old task-first and Stage 6.5 contracts. Do not weaken existing validation to accommodate a proposed new record. Newly recognized optional fields are valid only under the conditions above.
 
@@ -756,7 +756,7 @@ Acceptance requires:
   - allowed and prohibited exceptions/disputes, restrictive findings and supersession;
   - historical acceptance remains replayable across legal remediation; rejection of a previously consumed predecessor cannot authorize remediation;
   - invalid prefixes, future references, digest changes, directory corruption, concurrent publication and closed Runs fail closed;
-  - no-review behavior is byte-identical.
+  - stored bytes of review-free Runs are unchanged; derived status only gains keys (`records`, `attempts`).
 - **AC5:** immutable evidence, human-only scoped authority, no autonomous loop and no normative/security waiver.
 - **AC11:** advisory and standalone fake reviews work without a WorkOrder, DAG, implementation authority or gate.
 - No claim of real host invocation, enforced Pi read-only isolation or installed-reviewer acceptance. Those belong to Phase 4.
