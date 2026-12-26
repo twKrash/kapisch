@@ -541,7 +541,7 @@ Validate the watermark before using a prefix:
 7. No claim that precedes a gate in the §8.3 relation can have a watermark greater than that gate's, whether or not the judged aggregation accounts for it.
 8. Replay each claim's ancestor and remediation conditions through its own prefix, not through today's review inventory. Ordinary later negative reports do not revoke existing claims.
 
-Reject an impossible ordering, missing marker where a positive lower bound is established, out-of-range binding or nonmonotone prefix. Never use file mtime, process memory, UUID order or caller assertions to repair the history.
+Reject an impossible ordering, missing marker where a positive lower bound is established, out-of-range binding or nonmonotone prefix. Never use file mtime, process memory, UUID order or caller assertions to repair the history. §8.3 records the one accepted exception: joint feasibility of effect releases.
 
 The watermark is a kernel-produced durable observation under the same lock as publication. Like other immutable Run records, it is not an authenticated external event log: an independently rewritten, internally consistent history cannot reveal unrecorded real-world ordering. Do not claim stronger tamper detection than the persisted bindings provide.
 
@@ -585,7 +585,7 @@ Every gate and claim is judged by the closure:
 
 **Limit: which authorization was bound.** Replay does not re-derive which of several usable authorizations the kernel bound in a retry claim: it checks the stored binding and never compares it with the release the kernel would choose. Closed Outcome validation is not limited this way: it recomputes the releases and compares the whole record.
 
-**Open gap, not yet checked: joint feasibility.** Release candidates are judged one effect at a time. A transition needing releases for several effects (of one result, several accepted results or several dependencies) is not refused when each effect has a feasible candidate but no choice of one per effect is mutually compatible, for example when the only authorization for one effect supersedes the only authorization for the other. The producer refuses that state; replay does not yet.
+**Accepted limitation: joint feasibility is not checked.** Release candidates are judged one effect at a time. A transition needing releases for several effects (of one result, several accepted results or several dependencies) is not refused when each effect has a feasible candidate but no choice of one per effect is mutually compatible, for example when the only authorization for one effect supersedes the only authorization for the other. The producer judges all releases against one supersession graph under the Run lock and refuses that state, so only an edited or corrupted Run can hold it. By owner decision (2026-12-27), replay does not search for a compatible choice. This is not a checked invariant: do not claim that replay refuses every impossible release history.
 
 ## 9. Claims, remediation and recovery
 
