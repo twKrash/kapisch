@@ -455,7 +455,7 @@ self.assertEqual(raw, review_report_bytes(original))
 self.assertEqual(self.fresh_status(), self.status())
 ```
 
-For the race use the existing serialization-lock tests' synchronization approach; assert exactly slots 1 and 2, no collision, no gap and a readable fresh generation. A subsequent explicit identical report is a new slot.
+For the race use the existing serialization-lock tests' synchronization approach; assert exactly slots 1 and 2, no collision, no gap and a readable fresh generation. ~~A subsequent explicit identical report is a new slot.~~ Superseded: a report identical to the still-current one returns its existing slot, so that a lost response is recoverable (spec §5.1).
 
 - [ ] **Step 2a: Require approval to drop a reviewed dependency (spec §4).**
 

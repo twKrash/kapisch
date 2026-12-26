@@ -144,6 +144,13 @@ class ReleaseTests(EffectCase):
                 self.assertEqual(self.release(result), binding(seen))
         self.assert_cold_boundary()
 
+    def test_status_names_the_run_and_observations_a_trigger_can_cite(self) -> None:
+        seen = self.observe(self.report())
+        state = self.status()
+        (attempt,) = state["tasks"]["A"]["attempts"]
+        self.assertEqual(attempt["observations"], [binding(seen)])
+        self.assertEqual(state["records"]["run"], binding(self.stored("run.json")))
+
     def test_an_observation_wins_over_an_authorization(self) -> None:
         result = self.report()
         self.authorize(result)
@@ -401,6 +408,19 @@ class RetryTests(EffectCase):
         self.assertEqual(self.files(), before)
         self.finish("A")
         self.assert_cold_boundary(self.close_run())
+
+    def test_status_keeps_every_attempt_in_order_after_a_retry(self) -> None:
+        result = self.report()
+        seen = self.observe(result)
+        first = {
+            "claim": binding(self.stored("tasks/A/claims/1.json")),
+            "result": binding(result),
+            "observations": [binding(seen)],
+        }
+        second = {"claim": binding(self.retry())}
+        self.assertEqual(self.status()["tasks"]["A"]["attempts"], [first, second])
+        second["result"] = binding(self.finish("A"))
+        self.assertEqual(self.status()["tasks"]["A"]["attempts"], [first, second])
 
     def test_an_identical_observation_after_the_retry_is_acknowledged(self) -> None:
         result = self.report()

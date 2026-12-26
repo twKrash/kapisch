@@ -26,7 +26,13 @@ from ._multi_task_review_gate import (
 from ._multi_task_reviews import latest_review, lens_verdict, review_sequence
 from ._multi_task_schema import task_entries, task_lineage
 from ._multi_task_store import Attempt, Stored, TaskRecords, slot_number
-from ._review_decisions import _binding, review_decision_request
+from ._review_decisions import (
+    REVIEW_DECISION_TYPES,
+    _binding,
+    _subject,
+    review_decision_request,
+    review_decision_scope,
+)
 from ._task_artifacts import ContractError
 from .review_report import REVIEW_LENSES
 
@@ -92,15 +98,16 @@ def _uncited_blocker(
     if not review.record["provenance"]["independent_context"]:
         return REVIEW_NOT_INDEPENDENT
     verdict = lens_verdict(review, result, lens)
+    failed = failed_before(history.reviews, result, lens, slot_number(review) - 1)
     if verdict == "inconclusive":
-        return REVIEW_INCONCLUSIVE
+        # It does not settle an earlier failure.
+        return REVIEW_INCONCLUSIVE if failed is None else REVIEW_FAILED
     if verdict == "fail":
         if dispositions_published(
             history.decisions, review, lens, requirement, superseded
         ):
             return REVIEW_GATE_REQUIRED
         return REVIEW_FAILED
-    failed = failed_before(history.reviews, result, lens, slot_number(review) - 1)
     if failed is None or override_published(
         history.decisions, review, lens, failed, superseded
     ):
@@ -138,6 +145,47 @@ def lens_blockers(
             )
         if blocker is not None:
             found.append((lens, blocker))
+    return found
+
+
+def lens_evidence(
+    history: History,
+    requirement: dict[str, Any],
+    result: Stored,
+    superseded: set[str],
+) -> list[dict[str, Any]]:
+    """Per required lens, the bindings a gate citation or a decision is built from."""
+    reviews = history.reviews
+    subjects = {_subject(review): review for review in reviews}
+    target = _binding(result)
+    current = [
+        (ref, record, review_decision_scope(record.decision))
+        for ref, record in sorted(history.decisions.items())
+        if record.decision["decision_type"] in REVIEW_DECISION_TYPES
+        and record.decision["decision_id"] not in superseded
+    ]
+    found = []
+    for lens in requirement["lenses"]:
+        entry: dict[str, Any] = {"lens": lens}
+        review = latest_review(reviews, result, lens, len(reviews))
+        if review is not None:
+            entry["report"] = _binding(review)
+            failed = failed_before(reviews, result, lens, slot_number(review) - 1)
+            if failed is not None:
+                entry["failed_report"] = _binding(failed)
+        # Any report of the result may carry a decision, not only the latest.
+        entry["decisions"] = [
+            {
+                "decision_type": record.decision["decision_type"],
+                "ref": ref,
+                "digest": record.digest,
+                "report": _binding(subjects[record.decision["subject"]]),
+                "scope": scope,
+            }
+            for ref, record, scope in current
+            if scope["result"] == target and scope["lens"] == lens
+        ]
+        found.append(entry)
     return found
 
 

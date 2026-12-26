@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 
@@ -108,6 +109,32 @@ class ApplicabilityTests(MultiTaskCase):
                     {"ref": "docs/other.md", "digest": "3" * 64}
                 ],
             )
+
+    def test_every_stored_slot_is_checked_on_replay(self) -> None:
+        decision = self.new_decision("d1")
+        valid = self.applicability_record(decision)
+        path = self.run_dir / "applicability" / "1.json"
+        path.parent.mkdir()
+        for field, value in (
+            ("decision_ref", decision.ref.replace("d1", "d9")),
+            ("decision_ref", None),
+            ("decision_digest", "1" * 64),
+            ("answer_digest", "2" * 64),
+            ("subject", "something else"),
+            ("result", "ambiguous"),
+            ("reason", " "),
+            ("governing_inputs", None),
+            ("original_governing_inputs", []),
+        ):
+            with self.subTest(field=field, value=value):
+                path.write_text(json.dumps({**valid, field: value}), "utf-8")
+                with self.assertRaises(ContractError):
+                    self.status()
+        # No WorkOrder names it and its decision is superseded: it still loads.
+        path.write_text(json.dumps(valid), "utf-8")
+        edge = {"decision_ref": decision.ref, "decision_digest": decision.digest}
+        self.new_decision("d2", supersedes=[{"decision_id": "d1", **edge}])
+        self.assertEqual(len(self.status()["records"]["applicability"]), 1)
 
 
 class TaskSchemaTests(MultiTaskCase):

@@ -17,6 +17,7 @@ from ._multi_task_review_flow import (
     ancestor_review_reasons,
     latest_result,
     lens_blockers,
+    lens_evidence,
 )
 from ._multi_task_schema import issue_lineage
 from ._multi_task_snapshot import Snapshot, ever_task_ids, head_tasks
@@ -163,19 +164,37 @@ def flow_reasons(
     )
 
 
+def _required_review(
+    snap: Snapshot, task_id: str
+) -> tuple[Stored, dict[str, Any]] | None:
+    """A succeeded result and the review its claimed task requires of it."""
+    tip = snap.history.tasks.get(task_id, TaskRecords()).tip
+    result = latest_result(snap.history, task_id)
+    if tip is None or result is None:
+        return None
+    requirement = claimed_task(snap.history.revisions, tip.claim).get("review")
+    return None if requirement is None else (result, requirement)
+
+
+def task_review_evidence(snap: Snapshot, task_id: str) -> list[dict[str, Any]] | None:
+    """What a coordinator cites for each required lens; ``None`` when none is."""
+    required = _required_review(snap, task_id)
+    if required is None:
+        return None
+    result, requirement = required
+    return lens_evidence(snap.history, requirement, result, current_superseded(snap))
+
+
 def task_review_blockers(
     snap: Snapshot, task_id: str, *, new_gate: bool = False
 ) -> list[tuple[str, str]] | None:
     """``(lens, blocker)`` for a succeeded result its task requires review of;
     ``None`` when there is nothing to review. ``new_gate`` ignores what the
     latest gate cited, so the answer is what the next gate would find."""
-    tip = snap.history.tasks.get(task_id, TaskRecords()).tip
-    result = latest_result(snap.history, task_id)
-    if tip is None or result is None:
+    required = _required_review(snap, task_id)
+    if required is None:
         return None
-    requirement = claimed_task(snap.history.revisions, tip.claim).get("review")
-    if requirement is None:
-        return None
+    result, requirement = required
     return lens_blockers(
         snap.history,
         None if new_gate else snap.latest_gate,

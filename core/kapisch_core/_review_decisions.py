@@ -120,15 +120,19 @@ def review_decision_request(
 
     This builds no decision: the coordinator records the human's direction.
     """
-    target = report.record["target"]
+    target = _attempt_target(report)
     scope: dict[str, Any] = {
         "task_id": target["task_id"],
         "result": {"ref": target["result_ref"], "digest": target["result_digest"]},
         "lens": lens,
     }
     if finding_ids is not None:
+        # Before sorting, which would split a string or fail on mixed types.
+        _require(type(finding_ids) is list)
+        _require(all(_matches(_ID, item) for item in finding_ids))
         scope["finding_ids"] = sorted(finding_ids)
     if failed_report is not None:
+        _attempt_target(failed_report)
         scope["failed_report"] = _binding(failed_report)
     if reason is not None:
         scope["reason"] = reason
@@ -140,11 +144,17 @@ def review_decision_request(
     }
 
 
-def _verdict(report: Stored, scope: dict[str, Any]) -> str:
-    """The report's verdict on the scope's lens, for the scope's exact result."""
+def _attempt_target(report: Stored) -> dict[str, Any]:
+    """The target of a valid attempt review report; refuses any other record."""
     validate_review_report(report.record)
     target = report.record["target"]
     _require(target["kind"] == "attempt")
+    return target
+
+
+def _verdict(report: Stored, scope: dict[str, Any]) -> str:
+    """The report's verdict on the scope's lens, for the scope's exact result."""
+    target = _attempt_target(report)
     result = {"ref": target["result_ref"], "digest": target["result_digest"]}
     _require(target["task_id"] == scope["task_id"] and result == scope["result"])
     verdict = next(
