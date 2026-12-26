@@ -322,7 +322,7 @@ Publication:
 
 A report may describe a historical stored result, an unsuccessful attempt, an unrequired lens or a non-independent review. Such evidence is not automatically eligible. A report for another result cannot supersede the review of this result.
 
-A call whose bytes match the current report on that result for every lens it names returns the existing slot and writes nothing, so a caller recovering an ambiguous publication may resubmit. Once a later report on one of those lenses exists, the same bytes are a new report. A closed Run refuses publication, including identical content.
+A call whose bytes match the current report on that result for every lens it names returns the existing slot and writes nothing. Before publishing, the caller notes the stored reports (status `records.reviews`). After a lost response it reads them again (`load_review_report`): a matching report published since then means the publication succeeded. Otherwise it may resubmit only if no report published since then covers an overlapping lens of that result; reports already in the noted inventory do not prevent this. If one does, or the noted inventory is lost so order cannot be established, it does not resubmit, because an old return could become the latest evidence. A closed Run refuses publication, including identical content.
 
 ### 5.2 Storage and loading
 
@@ -738,7 +738,7 @@ No report producer writes a gate, no gate producer writes HumanDecisions, and no
 
 ## 13. Compatibility and acceptance
 
-Retain `multi_task_dag_v1` (`_multi_task_records.py:46`). Do not bump or migrate it. An old Run without review records has effective watermark zero, absent review fields, the same serialized WorkOrders, claims, results, gates and Outcome, and the same status/recovery output. Do not create an empty `reviews/` directory on paths that publish no review.
+Retain `multi_task_dag_v1` (`_multi_task_records.py:46`). Do not bump or migrate it. An old Run without review records has effective watermark zero, absent review fields, the same serialized WorkOrders, claims, results, gates and Outcome: the stored bytes of a review-free Run are unchanged. Derived status only gains keys (`records`, and `attempts` on claimed tasks); it is a view, not stored authority. Do not create an empty `reviews/` directory on paths that publish no review.
 
 Keep old HumanDecision field behavior and all old task-first and Stage 6.5 contracts. Do not weaken existing validation to accommodate a proposed new record. Newly recognized optional fields are valid only under the conditions above.
 
@@ -756,7 +756,7 @@ Acceptance requires:
   - allowed and prohibited exceptions/disputes, restrictive findings and supersession;
   - historical acceptance remains replayable across legal remediation; rejection of a previously consumed predecessor cannot authorize remediation;
   - invalid prefixes, future references, digest changes, directory corruption, concurrent publication and closed Runs fail closed;
-  - no-review behavior is byte-identical.
+  - stored bytes of review-free Runs are unchanged; derived status only gains keys (`records`, `attempts`).
 - **AC5:** immutable evidence, human-only scoped authority, no autonomous loop and no normative/security waiver.
 - **AC11:** advisory and standalone fake reviews work without a WorkOrder, DAG, implementation authority or gate.
 - No claim of real host invocation, enforced Pi read-only isolation or installed-reviewer acceptance. Those belong to Phase 4.

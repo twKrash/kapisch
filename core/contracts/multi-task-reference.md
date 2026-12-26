@@ -180,6 +180,8 @@ Rules for later revisions are in "WorkOrder revisions".
 
 `finding_ids` is a non-empty list of distinct IDs; `reason` is text.
 
+Resubmitting the report that is still current writes nothing. Before publishing, note the stored reports (`records.reviews`). After a lost response, read them again (`load_review_report`): a matching report published since then is recorded. Otherwise resubmit only if no report published since then covers an overlapping lens of that result; earlier ones do not prevent it. If one does, or the noted inventory is lost, do not resubmit: an old return could become the newest evidence.
+
 ## Aggregation report
 
 `record_aggregation(..., report, ...)`. Written to `aggregations/<sequence>.json`. Exactly:
@@ -282,9 +284,9 @@ Each task has `in_head`, `scope_result` (null when removed), `state` (`not_start
 
 Check `closed` before step 8. `completion_possible` can stay true on a closed Run, which refuses every publication: after a lost response, read the Outcome with `validate_outcome` instead.
 
-A claim needs a checkout with no uncommitted change outside `.kapisch/`, so after a write task either commit its accepted output or claim the next task with a different checkout as `source_root`; a retry needs the original `base_commit` as HEAD.
+A claim needs a checkout with no uncommitted change outside `.kapisch/`, so after a write task either commit its accepted output or claim the next task with a different checkout as `source_root`; a retry needs the original `base_commit` as HEAD. Committing needs its own authorization. While a reviewed write task may still need review, leave its workspace unchanged and use another checkout, one that holds the inputs the next task needs.
 
-After a restart, keep only `run_ref`: take every binding from `records` and `tasks[t].attempts`.
+After a restart, `run_ref` is the only Run identifier needed: take every binding from `records` and `tasks[t].attempts`. The host must still supply `state_root`, `source_root` and the adapter's `workspace_id`-to-checkout mapping, none of which the Run stores, and reading a result body needs its files.
 
 | Binding a call needs | Source |
 | --- | --- |

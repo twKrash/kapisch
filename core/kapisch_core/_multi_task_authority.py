@@ -10,6 +10,7 @@ from ._multi_task_records import (
     load_history,
     new_envelope,
     open_run,
+    validate_applicability_record,
     validate_revision,
 )
 from ._multi_task_store import (
@@ -27,13 +28,10 @@ from ._review_decisions import (
     validate_review_decision_target,
 )
 from ._task_artifacts import ContractError, _required_id, _serialize_json
-from ._task_authority import _validate_applicability, _validate_governing_binding
 from ._task_decisions import (
-    _MISSING_DECISION,
     _DecisionRecord,
     _validate_decision_fields,
 )
-from ._task_governing_inputs import _validated_governing_inputs
 from ._task_roots import _validated_roots
 from ._task_supersession import _validate_supersession_graph
 from .task_contract import create_run
@@ -82,18 +80,6 @@ def publish_multi_task_decision(
         return publish(run, f"decisions/{decision_id}.json", owned_decision)
 
 
-def _expected_applicability_work(
-    run: RunPaths, applicability: dict[str, Any], decision: dict[str, Any]
-) -> dict[str, Any]:
-    """The WorkOrder-shaped facts an applicability must restate, taken from the decision."""
-    return {
-        "decision_ref": f"{run.directory}/decisions/{decision['decision_id']}.json",
-        "subject": decision["subject"],
-        "scope": decision["scope"],
-        "governing_inputs": applicability.get("governing_inputs"),
-    }
-
-
 def publish_multi_task_applicability(
     state_root: str | Path,
     run_ref: str,
@@ -109,18 +95,8 @@ def publish_multi_task_applicability(
             raise failure
         assert owned is not None
         owned_applicability = owned
-        decisions = decision_records(run)
-        ref = owned_applicability.get("decision_ref")
-        record = decisions.get(ref) if isinstance(ref, str) else None
-        if record is None:
-            raise ContractError(_MISSING_DECISION)
-        work = _expected_applicability_work(run, owned_applicability, record.decision)
-        _validated_governing_inputs(work["governing_inputs"])
-        _validate_applicability(
-            owned_applicability, work, record.decision, record.digest
-        )
-        _validate_governing_binding(
-            run.state, work, record.decision, owned_applicability
+        validate_applicability_record(
+            run, decision_records(run), owned_applicability
         )
         slots = load_numbered(run, "applicability")
         data = _serialize_json(owned_applicability, "invalid canonical JSON")
