@@ -228,6 +228,8 @@ Preserve the failed attempt and partial work. Verify checkpoint compatibility ag
 
 Run the requested `kapisch-reviewer` lenses and persist the original report/verdict. If a required lens fails, the human may direct an in-scope fix; that authorizes the fix only, so dependent work remains blocked. A new passing report releases the gate. Where WorkOrder policy permits, a separate scoped HumanDecision may authorize an exception without changing the report. Normative/security prohibitions cannot be excepted.
 
+Qualification of §§5.2, 5.4, 6.4 and AC5 (see the [approved review design](2026-12-23-review-report-and-gate-design.md)): a later pass after a fail on the same result and lens releases only with a human override; a new result needs its own review; a failed review also releases when authorized HumanDecisions (disputes, a permitted exception) dispose of every blocking finding; and release takes effect through the coordinator's gate. "Without a gate" means without a review requirement, not without the ordinary aggregation and coordinator gate.
+
 ### 6.5 Handle an uncertain remote effect
 
 When a remote operation may have happened but its result is uncertain, query the authoritative operation/target. Retry only after its exact state is known or the human records explicit scoped authorization. Do not infer non-occurrence from agent silence.

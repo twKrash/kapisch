@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import unittest
 from typing import Any
 
+from kapisch_core import multi_task
 from kapisch_core._multi_task_records import open_run
 from kapisch_core._multi_task_review_gate import check_lens_disposition
 from kapisch_core._multi_task_snapshot import load_snapshot
@@ -135,6 +137,37 @@ class ShapeTests(DecisionCase):
                         {**record, "decision_id": "r2", **fields},
                     )
         self.api("publish_multi_task_decision", record)
+
+    def test_request_refuses_a_stored_value_that_is_no_attempt_review(
+        self,
+    ) -> None:
+        passed = self.review(self.result)
+        revision = dataclasses.replace(
+            passed, record={**passed.record, "target": revision_target()}
+        )
+        for wrong in (self.result, revision):
+            with self.subTest(record=wrong.record.get("target")):
+                with self.assertRaises(ContractError):
+                    multi_task.review_decision_request(
+                        "review_remediation", wrong, LENS
+                    )
+                with self.assertRaises(ContractError):
+                    multi_task.review_decision_request(
+                        "review_override",
+                        passed,
+                        LENS,
+                        failed_report=wrong,
+                        reason="checked",
+                    )
+
+    def test_request_refuses_finding_ids_that_are_not_a_list_of_ids(self) -> None:
+        failed = self.failing(finding("A"), finding("B"))
+        for wrong in ("AB", ("A",), ["A", 1], [["A"]], [""]):
+            with self.subTest(finding_ids=wrong):
+                with self.assertRaisesRegex(ContractError, INVALID):
+                    multi_task.review_decision_request(
+                        "review_exception", failed, LENS, finding_ids=wrong
+                    )
 
     def test_decision_requires_the_verdict_its_type_addresses(self) -> None:
         passed = self.review(self.result)

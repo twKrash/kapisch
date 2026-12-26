@@ -125,13 +125,31 @@ class PublicationTests(ReviewCase):
     def test_review_files_are_contiguous_and_match_exact_stored_bytes(self) -> None:
         original = self.report_for(self.result)
         first = self.api("record_review_report", original)
-        second = self.api("record_review_report", original)
+        second = self.api(
+            "record_review_report", self.report_for(self.result, verdict="fail")
+        )
         self.assertEqual(first.ref, f".kapisch/runs/{self.run_id}/reviews/1.json")
         self.assertEqual(second.ref, f".kapisch/runs/{self.run_id}/reviews/2.json")
         raw = (self.run_dir / "reviews" / "1.json").read_bytes()
         self.assertEqual(raw, review_report_bytes(original))
         self.assertEqual(first.digest, hashlib.sha256(raw).hexdigest())
         self.assertEqual(self.fresh_status(), self.status())
+
+    def test_resubmitting_a_current_report_writes_nothing(self) -> None:
+        passed = self.report_for(self.result)
+        first = self.api("record_review_report", passed)
+        other = self.review(self.result, lens="code_quality")
+        self.assertEqual(self.api("record_review_report", passed), first)
+        self.assertEqual(
+            sorted(p.name for p in (self.run_dir / "reviews").iterdir()),
+            ["1.json", "2.json"],
+        )
+        # Once another report on the lens replaces it, the same bytes are news.
+        self.review(self.result, verdict="fail")
+        again = self.api("record_review_report", passed)
+        self.assertEqual(again.digest, first.digest)
+        self.assertTrue(again.ref.endswith("/reviews/4.json"), again.ref)
+        self.assertNotEqual(again.ref, other.ref)
 
     def test_publication_owns_nested_input(self) -> None:
         original = self.report_for(self.result)
@@ -213,11 +231,11 @@ class PublicationTests(ReviewCase):
             self.api("record_review_report", report)
 
     def test_concurrent_review_publication_allocates_distinct_slots(self) -> None:
-        report = self.report_for(self.result)
+        reports = [self.report_for(self.result) for _ in range(2)]
         with ThreadPoolExecutor(max_workers=2) as pool:
             refs = list(
                 pool.map(
-                    lambda _: self.api("record_review_report", report).ref, range(2)
+                    lambda r: self.api("record_review_report", r).ref, reports
                 )
             )
         self.assertEqual(

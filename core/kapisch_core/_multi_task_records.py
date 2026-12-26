@@ -40,7 +40,11 @@ from ._task_artifacts import (
     _load,
     _serialize_json,
 )
-from ._task_authority import _validate_workorder_binding
+from ._task_authority import (
+    _validate_applicability,
+    _validate_governing_binding,
+    _validate_workorder_binding,
+)
 from ._task_decisions import (
     _MISSING_DECISION,
     _DecisionRecord,
@@ -152,6 +156,28 @@ def decision_records(run: RunPaths) -> dict[str, _DecisionRecord]:
     return records
 
 
+def validate_applicability_record(
+    run: RunPaths,
+    decisions: dict[str, _DecisionRecord],
+    applicability: dict[str, Any],
+) -> None:
+    """The static checks every published applicability passed; no Git freshness."""
+    ref = applicability.get("decision_ref")
+    record = decisions.get(ref) if isinstance(ref, str) else None
+    if record is None:
+        raise ContractError(_MISSING_DECISION)
+    decision = record.decision
+    work = {
+        "decision_ref": f"{run.directory}/decisions/{decision['decision_id']}.json",
+        "subject": decision["subject"],
+        "scope": decision["scope"],
+        "governing_inputs": applicability.get("governing_inputs"),
+    }
+    _validated_governing_inputs(work["governing_inputs"])
+    _validate_applicability(applicability, work, decision, record.digest)
+    _validate_governing_binding(run.state, work, decision, applicability)
+
+
 def load_history(run: RunPaths) -> History:
     revisions = load_numbered(run, "workorders")
     for stored in revisions:
@@ -163,6 +189,8 @@ def load_history(run: RunPaths) -> History:
         load_tasks(run),
         load_numbered(run, "reviews"),
     )
+    for assessment in history.applicability:
+        validate_applicability_record(run, history.decisions, assessment.record)
     for stored in revisions:
         # No freshness check: a recorded WorkOrder is judged on its binding alone.
         _validate_static_binding(run, history, stored.record)
