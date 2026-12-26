@@ -1,7 +1,8 @@
 """``multi_task_status``: the one public read of derived Run and task state.
 
-Read-only and never authority (spec §5): readiness, the recovery view and the
-Run-level flags, all derived from one snapshot taken under the Run lock.
+Read-only and never authority (spec §5): readiness, the recovery view, the
+bindings of current records and the Run-level flags, all derived from one
+snapshot taken under the Run lock.
 """
 
 from __future__ import annotations
@@ -24,7 +25,14 @@ from ._multi_task_status import (
     task_review_blockers,
     task_review_evidence,
 )
-from ._multi_task_store import TaskRecords, check_run_root, locked, slot_number
+from ._multi_task_store import (
+    TaskRecords,
+    _load,
+    check_run_root,
+    locked,
+    slot_number,
+)
+from ._review_decisions import _binding
 
 
 def _task_state(snap: Snapshot, task_id: str, reasons: list[str]) -> str:
@@ -45,6 +53,46 @@ def _unresolved_effects(snap: Snapshot, task_id: str) -> list[dict[str, str]]:
         {**effect, **authorization_request(tip.result, effect)}
         for effect in open_effects(snap, tip)
     ]
+
+
+def _attempt_bindings(snap: Snapshot, task_id: str) -> list[dict[str, Any]]:
+    found = []
+    for attempt in snap.history.tasks.get(task_id, TaskRecords()).attempts:
+        entry: dict[str, Any] = {"claim": _binding(attempt.claim)}
+        if attempt.result is not None:
+            entry["result"] = _binding(attempt.result)
+        if attempt.observations:
+            entry["observations"] = [_binding(o) for o in attempt.observations]
+        found.append(entry)
+    return found
+
+
+def _record_bindings(snap: Snapshot) -> dict[str, Any]:
+    """Every Run-level record a later call can name, lists oldest first."""
+    history = snap.history
+    numbered = {
+        "applicability": history.applicability,
+        "workorders": history.revisions,
+        "aggregations": snap.reports,
+        "gates": snap.gates,
+        "reviews": history.reviews,
+    }
+    # A completion gate names decisions by ID, in ID order.
+    decisions = sorted(
+        history.decisions.values(), key=lambda r: r.decision["decision_id"]
+    )
+    return {
+        "run": _binding(_load(snap.run, "run.json")),
+        "decisions": [
+            {
+                "decision_id": r.decision["decision_id"],
+                "ref": r.ref,
+                "digest": r.digest,
+            }
+            for r in decisions
+        ],
+        **{kind: [_binding(r) for r in records] for kind, records in numbered.items()},
+    }
 
 
 def multi_task_status(
@@ -81,11 +129,15 @@ def _derive_status(snap: Snapshot) -> dict[str, Any]:
             **recovery_view(snap, task_id),
             "unresolved_effects": _unresolved_effects(snap, task_id),
         }
+        attempts = _attempt_bindings(snap, task_id)
+        if attempts:
+            tasks[task_id]["attempts"] = attempts
         if blockers is not None:
             tasks[task_id]["review_blockers"] = review_text(task_id, blockers)
             tasks[task_id]["review_evidence"] = task_review_evidence(snap, task_id)
     report, gate = snap.latest_report, snap.latest_gate
     return {
+        "records": _record_bindings(snap),
         "tasks": tasks,
         "ready": [t for t in in_head if tasks[t]["state"] == "ready"],
         "awaiting_aggregation": (

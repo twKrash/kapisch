@@ -272,6 +272,19 @@ it is not a blocker for this realignment.
   claimed for operator reconciliation). A wrong but existing, undispatched Run id
   in a decision request is still not detected by the producer; the consuming Run
   rejects the decision.
+- **Review-gate end-to-end smoke (2026-12-26, local and manual):** an expanded Run
+  with agent coordinators, a restart and a real Pi reviewer reached a completed
+  Outcome. Gaps found, each additive; none needs a change to stored records:
+  - `task-first.md` does not fully specify the entry-point signatures or the field
+    shapes and allowed values of the WorkOrder, decision, aggregation and gate
+    records; the coordinators read kernel source. Complete it before WS-10 builds on
+    the contract.
+  - The installed Pi `kapisch-reviewer` does not carry the `review_report/1`
+    contract; the invocation had to supply it (WS-11).
+  - A governing input whose path starts with a dot, other than `.kapisch`, is
+    refused, so `.gitignore` and `.github/` files cannot be bound.
+  - An expanded Run does not persist a pending human question, so a restart loses
+    its wording (WS-10, WS-11).
 **Unknowns**
 
 - The bounded one-task schemas, validation, and producer order are tracked in

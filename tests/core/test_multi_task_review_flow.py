@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -447,6 +448,52 @@ class RecoveryTests(FlowCase):
             ContractError, "^review report is not in this Run$"
         ):
             self.api("load_review_report", {**binding(report), "digest": "0" * 64})
+
+    def test_status_carries_the_record_bindings_a_restart_needs(self) -> None:
+        def stored(relative: str) -> dict[str, str]:
+            return binding(self.stored(relative))
+
+        def folder(name: str) -> list[dict[str, str]]:
+            paths = sorted((self.run_dir / name).glob("*.json"))
+            return [stored(f"{name}/{path.name}") for path in paths]
+
+        self.reviewed_graph()
+        self.assertEqual(self.fresh_status()["records"]["aggregations"], [])
+        self.accept_a()
+        self.claim("b", "ws-b")
+        # An older report that nothing cites stays nameable.
+        self.review(self.results["a"], verdict="inconclusive")
+        self.review(self.results["a"])
+        state = self.fresh_status()
+        records = state["records"]
+        for name in (
+            "applicability",
+            "workorders",
+            "aggregations",
+            "gates",
+            "reviews",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(records[name], folder(name))
+        self.assertEqual(len(records["reviews"]), 3)
+        self.assertEqual(
+            records["decisions"],
+            [
+                {"decision_id": Path(found["ref"]).stem, **found}
+                for found in folder("decisions")
+            ],
+        )
+        done = {
+            "claim": stored("tasks/a/claims/1.json"),
+            "result": stored("tasks/a/results/1.json"),
+        }
+        self.assertEqual(state["tasks"]["a"]["attempts"], [done])
+        # An open claim has no result; an unclaimed task has no attempts.
+        self.assertEqual(
+            state["tasks"]["b"]["attempts"],
+            [{"claim": stored("tasks/b/claims/1.json")}],
+        )
+        self.assertNotIn("attempts", state["tasks"]["c"])
 
     def test_status_keeps_a_direction_made_on_an_older_report(self) -> None:
         self.reviewed_graph()
