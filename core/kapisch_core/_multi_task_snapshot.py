@@ -105,12 +105,20 @@ def _check_claim_gates(
                 if slot_number(report_work) > slot_number(claim_work):
                     raise ContractError(f"{INVALID_CLAIM}: {task_id}")
             released |= release_decision_ids(attempt.claim)
-            superseded = _superseded_at_claim(
-                history, claim_work, gate, gates, released
-            )
+            through = _claim_review_prefix(history, task_id, record, gate)
+            try:
+                superseded = _superseded_at_claim(
+                    history,
+                    claim_work,
+                    gate,
+                    gates,
+                    released,
+                    through,
+                )
+            except ContractError as exc:
+                raise ContractError(f"{INVALID_CLAIM}: {task_id}") from exc
             if not _usable_at_claim(history, attempt.claim, claim_work, superseded):
                 raise ContractError(f"{INVALID_CLAIM}: {task_id}")
-            through = _claim_review_prefix(history, task_id, record, gate)
             if ancestor_review_reasons(
                 history,
                 claim_work,
@@ -290,7 +298,9 @@ def _check_gate_record(
         through = review_sequence(gate.record, len(history.reviews))
         accounted = _accounted_releases(report, history)
         report_work = report_target(report.record, history)[1]
-        superseded = _superseded_at_gate(history, report_work, gate, gates, accounted)
+        superseded = _superseded_at_gate(
+            history, report_work, gate, gates, accounted, through
+        )
         # The claims a gate judges precede it.
         if any(
             attempt.claim.record.get("review_seq", 0) > through

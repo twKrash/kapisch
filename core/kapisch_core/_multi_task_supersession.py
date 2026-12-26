@@ -16,6 +16,7 @@ from ._multi_task_review_gate import review_decision_ids
 from ._multi_task_schema import task_entries
 from ._multi_task_store import Stored, TaskRecords, slot_number
 from ._protocol_formats import is_sha256_digest
+from ._review_decisions import REVIEW_DECISION_TYPES, validate_review_decision_target
 from ._task_artifacts import ContractError, _required_id
 from ._task_decisions import _DecisionRecord
 
@@ -91,12 +92,30 @@ def _completion_decisions(gate: Stored, history: History) -> list[str]:
     return [item["decision_id"] for item in completion["decision_set"]]
 
 
+def _superseded_within(
+    history: History, established: set[str], through: int
+) -> set[str]:
+    """Ids the ``established`` decisions supersede. A review decision among either
+    existed at the transition, so it names only reports inside its prefix."""
+    superseded = _lineage(established, _supersession_edges(history))
+    existed = established | superseded
+    for record in history.decisions.values():
+        decision = record.decision
+        if (
+            decision["decision_id"] in existed
+            and decision["decision_type"] in REVIEW_DECISION_TYPES
+        ):
+            validate_review_decision_target(decision, history.reviews[:through])
+    return superseded
+
+
 def _superseded_at_claim(
     history: History,
     claim_work: Stored,
     gate: Stored | None,
     gates: list[Stored],
-    released: Iterable[str] = (),
+    released: Iterable[str],
+    through: int,
 ) -> set[str]:
     """Ids superseded by the decisions known to precede a claim: approvals through its
     WorkOrder, completions through its gate, and ``released``, the decisions this and
@@ -106,9 +125,9 @@ def _superseded_at_claim(
         for revision in history.revisions[: slot_number(claim_work)]
     }
     established.update(released)
-    through = 0 if gate is None else slot_number(gate)
-    established.update(_established_by_gates(history, gates, through))
-    return _lineage(established, _supersession_edges(history))
+    gate_slot = 0 if gate is None else slot_number(gate)
+    established.update(_established_by_gates(history, gates, gate_slot))
+    return _superseded_within(history, established, through)
 
 
 def _established_by_gates(
@@ -131,6 +150,7 @@ def _superseded_at_gate(
     gate: Stored,
     gates: list[Stored],
     released: Iterable[str],
+    through: int,
 ) -> set[str]:
     """Ids superseded by the decisions known to precede ``gate``; a later
     superseder never invalidates it."""
@@ -140,7 +160,7 @@ def _superseded_at_gate(
     }
     established.update(released)
     established.update(_established_by_gates(history, gates, slot_number(gate)))
-    return _lineage(established, _supersession_edges(history))
+    return _superseded_within(history, established, through)
 
 
 def _usable_at_claim(

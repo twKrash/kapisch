@@ -9,9 +9,15 @@ from typing import Any
 from kapisch_core import task_contract
 from kapisch_core._multi_task_attempt_view import reported_attempt
 from kapisch_core._task_artifacts import ContractError
-from multi_task_fixtures import write_json
-from multi_task_review_fixtures import binding, citation, reviewed_entry
+from multi_task_fixtures import task, write_json
+from multi_task_review_fixtures import (
+    binding,
+    citation,
+    requirement,
+    reviewed_entry,
+)
 from review_report_fixtures import finding
+from test_multi_task_review_flow import FlowCase
 from test_multi_task_review_gate import LENS, GateCase
 
 
@@ -101,6 +107,80 @@ class SupersessionReplayTests(GateCase):
         write_json(self.run_dir / "gates/1.json", stored)
         with self.assertRaisesRegex(ContractError, "^invalid gate record$"):
             self.status()
+
+
+class ImpossibleOrderingTests(FlowCase):
+    """A decision established at a transition cannot name a report published later."""
+
+    def later_direction(self) -> None:
+        """A failure after gate 1, on a lens nothing requires, and its direction."""
+        report = self.review(self.results["a"], lens="code_quality", verdict="fail")
+        self.direction("r1", "review_remediation", report, "code_quality")
+
+    def completion(self) -> dict[str, Any]:
+        return {
+            "complete": True,
+            "reason": "done",
+            "decision_set": self.decision_set(),
+        }
+
+    def assert_cold_refusal(self, message: str) -> None:
+        self.assert_refused(message)
+        stderr = self.fresh_failure(
+            "multi_task.multi_task_status(root, run_ref, source_root=root)"
+        )
+        self.assertTrue(stderr.strip().endswith(message), stderr)
+
+    def test_completion_naming_a_later_decision_is_refused(self) -> None:
+        self.start([task("a", review=requirement(LENS))])
+        self.number, self.results = 0, {}
+        cited = (citation(LENS, self.review(self.run_task("a"))),)
+        self.gate("a", cited=cited, completion=self.completion())
+        self.later_direction()
+        # Control: published after gate 1 and absent from its completion.
+        self.gate("a", cited=cited, completion=self.completion())
+        self.api("publish_multi_task_outcome")
+        validate = (
+            "task_contract.validate_outcome(root, run_ref, source_root=root,"
+            " capabilities={})"
+        )
+        self.fresh(validate)
+        self.rewrite("gates/1.json", completion=self.completion())
+        self.assert_cold_refusal("invalid gate record")
+        stderr = self.fresh_failure(validate)
+        self.assertTrue(stderr.strip().endswith("invalid gate record"), stderr)
+
+    def test_claim_bound_to_an_impossible_completion_is_refused(self) -> None:
+        self.reviewed_graph()
+        self.accept_a()
+        self.claim("b", "ws-b")
+        self.later_direction()
+        self.status()
+        self.rewrite("gates/1.json", completion=self.completion())
+        digest = self.stored("gates/1.json").digest
+        self.rewrite("tasks/b/claims/1.json", gate_digest=digest)
+        self.assert_cold_refusal("invalid gate record")
+
+    def test_claim_direction_superseding_a_later_one_is_refused(self) -> None:
+        self.start([task("a", review=requirement(LENS))])
+        self.claim("a")
+        result = self.finish("a")
+        first = self.review(result, verdict="fail")
+        later = self.review(result, verdict="fail")
+        old = self.direction("r1", "review_remediation", later, LENS)
+        record = self.direction_record("r2", "review_remediation", first, LENS)
+        record["supersedes"] = [
+            {
+                "decision_id": "r1",
+                "decision_ref": old.ref,
+                "decision_digest": old.digest,
+            }
+        ]
+        new = self.api("publish_multi_task_decision", record)
+        self.retry_reviewed("a", result, first, new)
+        self.status()
+        self.rewrite("tasks/a/claims/2.json", review_seq=1)
+        self.assert_cold_refusal("invalid claim record: a")
 
 
 class ResolverTests(unittest.TestCase):

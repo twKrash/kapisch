@@ -22,7 +22,10 @@ SHA = "a" * 64
 
 
 def decision(decision_id: str, *supersedes: SimpleNamespace) -> SimpleNamespace:
-    record: dict[str, Any] = {"decision_id": decision_id}
+    record: dict[str, Any] = {
+        "decision_id": decision_id,
+        "decision_type": "approval",
+    }
     if supersedes:
         record["supersedes"] = [
             {"decision_id": target.decision["decision_id"]} for target in supersedes
@@ -87,7 +90,7 @@ class EstablishedSupersessionTests(unittest.TestCase):
             decisions={r.ref: r for r in records or (self.d1, self.d2, self.d3)},
             revisions=revisions,
         )
-        superseded = _superseded_at_claim(history, claim, bound, gates, released)
+        superseded = _superseded_at_claim(history, claim, bound, gates, released, 0)
         return claim.record["decision_id"] in superseded
 
     def test_a_completion_through_the_claims_gate_establishes_a_superseder(
