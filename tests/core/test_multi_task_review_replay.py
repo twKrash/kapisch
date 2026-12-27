@@ -183,6 +183,94 @@ class ImpossibleOrderingTests(FlowCase):
         self.assert_cold_refusal("invalid claim record: a")
 
 
+class LaterGateWatermarkTests(FlowCase):
+    """A gate that follows a claim cannot carry a shorter review prefix than it."""
+
+    assert_cold_refusal = ImpossibleOrderingTests.assert_cold_refusal
+
+    def pend(self, number: int, *task_ids: str) -> Any:
+        entries = [
+            reviewed_entry(task_id, None) | {"eligibility": "pending"}
+            for task_id in task_ids
+        ]
+        return self.publish_gate(number, entries)
+
+    def remediate_after_report_two(self) -> tuple[Any, Any, Any]:
+        """Aggregation 2 lags ``b``'s retry, whose direction supersedes ``a``'s."""
+        review = requirement(LENS)
+        self.start([task("a", review=review), task("b", review=review)])
+        self.claim("a")
+        result = self.finish("a")
+        self.claim("b", "ws-b")
+        other = self.finish("b", workspace_id="ws-b")
+        failed = self.review(result, verdict="fail")
+        passing = self.review(result)
+        scope: dict[str, Any] = {"failed_report": failed, "reason": "re-reviewed"}
+        override = self.direction("r1", "review_override", passing, LENS, **scope)
+        other_failed = self.review(other, verdict="fail")
+        self.publish_report(1)
+        self.pend(1, "a", "b")
+        self.publish_report(2)
+        self.review(result, lens="code_quality")
+        record = self.direction_record("r2", "review_remediation", other_failed, LENS)
+        record["supersedes"] = [
+            {
+                "decision_id": "r1",
+                "decision_ref": override.ref,
+                "decision_digest": override.digest,
+            }
+        ]
+        new = self.api("publish_multi_task_decision", record)
+        self.retry_reviewed("b", other, other_failed, new, workspace_id="ws-b")
+        self.pend(2, "a", "b")
+        self.status()
+        return result, passing, override
+
+    def test_later_gate_below_an_earlier_gate_claim_is_refused(self) -> None:
+        self.remediate_after_report_two()
+        self.rewrite("gates/2.json", review_seq=3)
+        self.assert_cold_refusal("invalid gate record")
+
+    def test_replay_does_not_order_decisions_by_other_claims(self) -> None:
+        result, passing, override = self.remediate_after_report_two()
+        # Accepted WS-6 replay limit: only b's retry claim orders r2 before gate 2.
+        entry = reviewed_entry("a", result, citation(LENS, passing, override=override))
+        pending = self.stored("gates/2.json").record["tasks"][1]
+        self.rewrite("gates/2.json", tasks=[entry, pending])
+        self.status()
+
+    def claim_before_any_gate(self) -> Any:
+        """Claim ``d`` is bound to no gate and aggregation 1 lags it."""
+        self.start([task("a", review=requirement(LENS)), task("b"), task("d")])
+        self.claim("a")
+        result = self.finish("a")
+        self.publish_report(1)
+        self.review(result)
+        self.claim("d", "ws-d")
+        self.pend(1, "a", "b", "d")
+        self.status()
+        return result
+
+    def test_gate_below_a_claim_bound_to_no_gate_is_refused(self) -> None:
+        self.claim_before_any_gate()
+        gate = self.stored("gates/1.json").record
+        del gate["review_seq"]
+        write_json(self.run_dir / "gates/1.json", gate)
+        self.assert_cold_refusal("invalid gate record")
+
+    def test_later_claim_outruns_its_gate_and_slots_may_be_sparse(self) -> None:
+        result = self.claim_before_any_gate()
+        self.review(result)
+        self.publish_report(2)
+        self.publish_report(3)
+        self.pend(3, "a", "b", "d")
+        self.review(result)
+        self.claim("b", "ws-b")
+        self.assertEqual(self.claim_record("b")["gate_ref"], self.stored("gates/3.json").ref)
+        self.status()
+        self.fresh("multi_task.multi_task_status(root, run_ref, source_root=root)")
+
+
 class ResolverTests(unittest.TestCase):
     def test_reported_attempt_is_the_judged_one_not_the_tip(self) -> None:
         first, second = SimpleNamespace(), SimpleNamespace()

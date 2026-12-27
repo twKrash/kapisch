@@ -310,6 +310,7 @@ def _check_gate_record(
             ]
         ):
             raise ContractError(INVALID_GATE)
+        _check_earlier_claim_prefixes(gate, through, history, gates)
         for entry in tasks:
             _check_gate_entry(
                 entry,
@@ -324,6 +325,21 @@ def _check_gate_record(
             _check_completion_history(gate.record, report, history)
     except ContractError as exc:
         raise ContractError(INVALID_GATE) from exc
+
+
+def _check_earlier_claim_prefixes(
+    gate: Stored, through: int, history: History, gates: list[Stored]
+) -> None:
+    """A gate follows every claim bound to an earlier gate, or to none."""
+    slot = slot_number(gate)
+    earlier = {None} | {g.ref for g in gates if slot_number(g) < slot}
+    if any(
+        attempt.claim.record["gate_ref"] in earlier
+        and attempt.claim.record.get("review_seq", 0) > through
+        for records in history.tasks.values()
+        for attempt in records.attempts
+    ):
+        raise ContractError(INVALID_GATE)
 
 
 def _accounted_releases(report: Stored, history: History) -> set[str]:
