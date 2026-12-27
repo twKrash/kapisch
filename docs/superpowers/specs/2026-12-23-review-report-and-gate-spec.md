@@ -544,7 +544,7 @@ Validate the watermark before using a prefix:
 4. A claim's watermark is at least its bound gate's watermark, and its remediation report is within its prefix.
 5. Watermarks do not move backward along a task's attempt chain or across claims at successively later WorkOrder revisions. Do not invent order among unrelated claims at one revision.
 6. A report's target claim necessarily precedes that report: the target claim's effective watermark is strictly less than the report's slot.
-7. An aggregation's accounted claims precede a gate judging it. No such claim's watermark can exceed that gate's watermark. A claim bound to an earlier gate cannot have a watermark greater than a later gate known to follow that claim.
+7. An aggregation's accounted claims precede a gate judging it. No such claim's watermark can exceed that gate's watermark. A claim bound to an earlier gate, or to no gate, cannot have a watermark greater than a later gate known to follow that claim.
 8. Replay each claim's ancestor and remediation conditions through its own prefix, not through today's review inventory. Ordinary later negative reports do not revoke existing claims.
 
 Reject an impossible ordering, missing marker where a positive lower bound is established, out-of-range binding or nonmonotone prefix. Never use file mtime, process memory, UUID order or caller assertions to repair the history.
