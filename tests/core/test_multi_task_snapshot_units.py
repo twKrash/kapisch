@@ -12,9 +12,10 @@ from kapisch_core._multi_task_attempts import (
     _valid_result,
     _valid_workspace_id,
 )
-from kapisch_core._multi_task_precedence import Precedence
-from kapisch_core._multi_task_store import Attempt, TaskRecords
-from kapisch_core._multi_task_supersession import _lineage
+from kapisch_core._multi_task_supersession import (
+    _lineage,
+    _superseded_at_claim,
+)
 from kapisch_core.task_contract import ContractError
 
 SHA = "a" * 64
@@ -38,13 +39,7 @@ def decision(decision_id: str, *supersedes: SimpleNamespace) -> SimpleNamespace:
 
 def revision(slot: int, decision_id: str) -> SimpleNamespace:
     return SimpleNamespace(
-        ref=f"workorders/{slot}.json",
-        digest=SHA,
-        record={
-            "decision_id": decision_id,
-            "decision_ref": f"decisions/{decision_id}.json",
-            "tasks": [{"task_id": "a", "depends_on": []}],
-        },
+        ref=f"workorders/{slot}.json", record={"decision_id": decision_id}
     )
 
 
@@ -55,9 +50,7 @@ def gate(slot: int, *records: SimpleNamespace, **completion: Any) -> SimpleNames
     ]
     body = {"complete": True, "reason": "fixture", "decision_set": named}
     return SimpleNamespace(
-        ref=f"gates/{slot}.json",
-        digest=SHA,
-        record={"completion": {**body, **completion}},
+        ref=f"gates/{slot}.json", record={"completion": {**body, **completion}}
     )
 
 
@@ -93,25 +86,11 @@ class EstablishedSupersessionTests(unittest.TestCase):
         records: tuple[SimpleNamespace, ...] = (),
         released: tuple[str, ...] = (),
     ) -> bool:
-        attempted = SimpleNamespace(
-            ref="claims/1.json",
-            digest=SHA,
-            record={
-                "task_id": "a",
-                "workorder_ref": claim.ref,
-                "workorder_digest": claim.digest,
-                "gate_ref": None if bound is None else bound.ref,
-                "effect_releases": [{"ref": f"decisions/{d}.json"} for d in released],
-            },
-        )
         history = SimpleNamespace(
             decisions={r.ref: r for r in records or (self.d1, self.d2, self.d3)},
             revisions=revisions,
-            applicability=[],
-            reviews=[],
-            tasks={"a": TaskRecords((Attempt(attempted, None, ()),))},
         )
-        superseded = Precedence(history, [], gates).superseded(attempted.ref)
+        superseded = _superseded_at_claim(history, claim, bound, gates, released, 0)
         return claim.record["decision_id"] in superseded
 
     def test_a_completion_through_the_claims_gate_establishes_a_superseder(
@@ -153,7 +132,7 @@ class EstablishedSupersessionTests(unittest.TestCase):
         bad = {
             "decision_set is null": gate(1, decision_set=None),
             "completion is text": SimpleNamespace(
-                ref="gates/1.json", digest=SHA, record={"completion": "text"}
+                ref="gates/1.json", record={"completion": "text"}
             ),
             "unknown decision": gate(
                 1, decision_set=[{"decision_id": "ghost", "decision_digest": SHA}]
@@ -175,7 +154,7 @@ class EstablishedSupersessionTests(unittest.TestCase):
 
     def test_a_gate_without_a_completion_establishes_nothing(self) -> None:
         rev = revision(1, "d1")
-        plain = SimpleNamespace(ref="gates/1.json", digest=SHA, record={})
+        plain = SimpleNamespace(ref="gates/1.json", record={})
         self.assertFalse(self.check([rev], rev, plain, [plain]))
 
 

@@ -428,7 +428,13 @@ Validate structural and exact report/target bindings when a new review decision 
 
 A decision citation is exactly `{"ref": "<full decision ref>", "digest": "<raw-byte SHA-256>"}`. Resolve it through the checked same-Run decision inventory. Require the exact type, answer, subject, scope and report binding. Wrong type, extra or missing IDs, wrong result, wrong lens, wrong Run, digest mismatch, missing target and superseded authority cannot release the edge.
 
-At admission evaluate the full current supersession graph. At replay a decision existed at a transition only if the evidence of §8.3 proves it; that evidence also proves its transitive supersession targets existed.
+At admission evaluate the full current supersession graph. At replay establish which decisions necessarily existed at that transition:
+
+- WorkOrder approvals through its bound revision;
+- decisions named in completion sets already established through its bound gate;
+- exact review dispositions consumed by that gate and earlier gates;
+- effect releases and review remediation decisions bound by the relevant claim history, including the claim under validation;
+- the transitive supersession targets of established decisions.
 
 Use the existing lineage algorithm. A superseder known to precede a transition invalidates use of its target at that transition. A later superseder never invalidates an otherwise valid past gate or claim retroactively. A later superseder of an active review disposition prevents further reliance on it and requires a new gate before further release. A later superseder of an already consumed remediation direction does not undo the attempt.
 
@@ -538,54 +544,12 @@ Validate the watermark before using a prefix:
 4. A claim's watermark is at least its bound gate's watermark, and its remediation report is within its prefix.
 5. Watermarks do not move backward along a task's attempt chain or across claims at successively later WorkOrder revisions. Do not invent order among unrelated claims at one revision.
 6. A report's target claim necessarily precedes that report: the target claim's effective watermark is strictly less than the report's slot.
-7. No claim that precedes a gate in the §8.3 relation can have a watermark greater than that gate's, whether or not the judged aggregation accounts for it.
+7. An aggregation's accounted claims precede a gate judging it. No such claim's watermark can exceed that gate's watermark. A claim bound to an earlier gate cannot have a watermark greater than a later gate known to follow that claim.
 8. Replay each claim's ancestor and remediation conditions through its own prefix, not through today's review inventory. Ordinary later negative reports do not revoke existing claims.
 
 Reject an impossible ordering, missing marker where a positive lower bound is established, out-of-range binding or nonmonotone prefix. Never use file mtime, process memory, UUID order or caller assertions to repair the history.
 
 The watermark is a kernel-produced durable observation under the same lock as publication. Like other immutable Run records, it is not an authenticated external event log: an independently rewritten, internally consistent history cannot reveal unrecorded real-world ordering. Do not claim stronger tamper detection than the persisted bindings provide.
-
-### 8.3 Evidence that establishes order
-
-Replay orders kernel records by one precedence relation: the transitive closure of the edges below. An edge says the first record was published before the second. The list is closed: nothing else establishes order, including timestamps, file metadata, identifiers, ref sort order, caller assertions and controller memory. Each edge rests on a binding the producer validates at publication, or on per-kind slot order. Each row is one function of the same name in `_multi_task_precedence.py`.
-
-The records are WorkOrder revisions, applicability records, decisions, review reports, aggregations, gates, claims, results and observations.
-
-| Edge rule | Earlier | Later |
-| --- | --- | --- |
-| `_slot_order` | each WorkOrder revision, applicability record, review report, aggregation and gate | the next slot of the same kind |
-| `_attempt_order` | a claim; its result; that result and its observations | its result; its observations; the task's next claim |
-| `_decision_targets` | a superseded decision | its superseder |
-| `_decision_reports` | the review reports a review decision names (subject and `failed_report`) | that decision |
-| `_applicability_decisions` | an applicability record's decision | the record |
-| `_workorder_bindings` | a revision's approval and applicability record | the revision |
-| `_claim_bindings` | a claim's WorkOrder, bound gate, effect releases, remediation report and decision | the claim |
-| `_review_results` | the result a review report targets | the report |
-| `_report_bindings` | the WorkOrder, claims and results an aggregation names, earlier attempts included | the aggregation |
-| `_report_triggers` | the stored record whose `ref` and `digest` both equal an aggregation's trigger | the aggregation |
-| `_gate_bindings` | a gate's aggregation, cited reports and decisions, completion decision set, accepted results, carry-forward source result and target WorkOrder, and the revision that first had each task an issue names | the gate |
-| `_review_count` | review report number `review_seq`; a claim or gate | that claim or gate; review report number `review_seq` + 1 |
-| `_head_succession` | a claim or aggregation of revision N, which required N to be the head | revision N+1 |
-| `_next_gate` | a claim binding gate N, or none (N = 0) | the next existing gate with a slot above N (slots may be sparse) |
-| `_accepted_tips` | a gate accepting a result, which was then the task's newest | the task's next claim |
-| `_completion_set` | a completion gate | every decision its `decision_set` omits |
-| `_frozen_dependencies` | a claim carrying `review_remediation` | every claim of a task that depends on its task |
-| `_consumed_authority` | a gate or claim that needed a decision current | each decision superseding it |
-
-A gate needs current the decisions it cites. A claim needs current its WorkOrder's approval, its effect releases, its remediation decision, and the dispositions its bound gate cites for the claim's ancestors.
-
-A trigger that names no stored record is not evidence and replay does not reread it. Gates, results, observations, review reports, decisions and applicability records do not require the head, so `_head_succession` does not order them.
-
-Every gate and claim is judged by the closure:
-
-- **Possible order.** No gate, claim or aggregation may precede itself. This is how review watermark floors, preceding claims and frozen history are enforced.
-- **Established decisions.** The supersession targets of every decision preceding a transition count as superseded at it.
-- **Releases.** Where replay needs only that an effect release existed (an accepted result's effects at a gate, a dependency's effects at a claim), at least one candidate must be an observation, or an authorization that is neither superseded at the transition nor placed after it by the relation. The completion decision-set restriction still applies. Other candidates never refuse a history.
-- **Later gates and completions.** A later gate or completion never proves that a decision it names existed at an earlier transition. A later completion can prove that a decision it omits did not: `_slot_order` and `_completion_set` place that decision after the earlier gate, which therefore cannot count it as a release.
-
-**Limit: which authorization was bound.** Replay does not re-derive which of several usable authorizations the kernel bound in a retry claim: it checks the stored binding and never compares it with the release the kernel would choose. Closed Outcome validation is not limited this way: it recomputes the releases and compares the whole record.
-
-**Open gap, not yet checked: joint feasibility.** Release candidates are judged one effect at a time. A transition needing releases for several effects (of one result, several accepted results or several dependencies) is not refused when each effect has a feasible candidate but no choice of one per effect is mutually compatible, for example when the only authorization for one effect supersedes the only authorization for the other. The producer refuses that state; replay does not yet.
 
 ## 9. Claims, remediation and recovery
 
@@ -636,7 +600,7 @@ The additional succeeded-result retry case requires all of:
 - the existing three-attempt maximum, scope, current approval, compatible governing inputs, dependency readiness, uncertain-effect releases and any required checkpoint assessment allow the retry;
 - live preflight succeeds.
 
-At admission, refuse if any claimed task's claim-bound `depends_on` names this task, whether or not it is still in the head. A claimed transitive dependent implies a claimed direct one. Replay needs no new claim check for this: it orders the remediating claim before every dependent's claim (the `_frozen_dependencies` edge of §8.3), and a valid later descendant claim binds a gate accepting the repaired result.
+At admission, refuse if any claimed task's claim-bound `depends_on` names this task, whether or not it is still in the head. A claimed transitive dependent implies a claimed direct one. Replay needs no new claim-edge rule: `_replay_gate_decision` already refuses a claim whose accepted dependency is no longer the task's tip, and a valid later descendant claim binds a gate accepting the repaired result.
 
 Require `retry_of` to bind the exact immediately preceding result, unchanged `base_commit`, fresh attempt ID and output location, and the normal monotone WorkOrder/gate bindings. For a succeeded predecessor, `review_remediation` is mandatory. For a first claim or a failed/interrupted predecessor it is forbidden. A cancelled predecessor remains nonretryable.
 

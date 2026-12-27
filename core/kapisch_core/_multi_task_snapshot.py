@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache, partial
 from itertools import groupby
 from operator import itemgetter
 from typing import Any
 
-from ._multi_task_attempt_view import reported_attempt
+from ._multi_task_attempt_view import (
+    reported_attempt,
+    reported_count,
+)
 from ._multi_task_attempts import INVALID_CLAIM, claimed_task, claimed_workorder
 from ._multi_task_carry_forward import check_claim_edges, check_entry
-from ._multi_task_effects import releases, reported_effects
-from ._multi_task_precedence import Precedence
+from ._multi_task_effects import release_decision_ids, releases
 from ._multi_task_records import History, load_history
 from ._multi_task_report_check import (
     INVALID_REPORT,
@@ -21,7 +21,7 @@ from ._multi_task_report_check import (
     require_report_attempts,
 )
 from ._multi_task_review_flow import ancestor_review_reasons, check_remediation
-from ._multi_task_review_gate import check_entry_reviews
+from ._multi_task_review_gate import check_entry_reviews, review_decision_ids
 from ._multi_task_reviews import review_sequence
 from ._multi_task_schema import task_entries, valid_gate_issue
 from ._multi_task_store import (
@@ -34,8 +34,17 @@ from ._multi_task_store import (
     load_numbered,
     slot_number,
 )
-from ._multi_task_supersession import INVALID_GATE, valid_completion_shape
+from ._multi_task_supersession import (
+    INVALID_GATE,
+    _decisions_at_gate,
+    _superseded_at_claim,
+    _superseded_at_gate,
+    _supersession_edges,
+    _usable_at_claim,
+    valid_completion_shape,
+)
 from ._task_artifacts import ContractError
+from ._task_decisions import _DecisionRecord
 
 _GATE_REQUIRED = frozenset({"report_ref", "report_digest", "tasks", "issues"})
 _TASK_REQUIRED = frozenset({"task_id", "eligibility", "reason"})
@@ -74,15 +83,13 @@ def _valid_list(record: dict[str, Any], key: str) -> bool:
 
 def _check_claim_gates(
     history: History, reports: list[Stored], gates: list[Stored]
-) -> tuple[Precedence, set[str]]:
-    """Resolve each claim's own gate and replay any assessments it consumed.
-    Returns the relation and the refs of the gates already replayed."""
-    precedence = Precedence(history, reports, gates)
+) -> None:
+    """Resolve each claim's own gate and replay any assessments it consumed."""
     by_binding = {(gate.ref, gate.digest): gate for gate in gates}
     bindings: list[tuple[str, int, int, int]] = []
-    checked: set[str] = set()
     for task_id, records in history.tasks.items():
         previous = None
+        released: set[str] = set()
         for attempt in records.attempts:
             record = attempt.claim.record
             bound = (record["gate_ref"], record["gate_digest"])
@@ -93,17 +100,24 @@ def _check_claim_gates(
             claim_work = claimed_workorder(history.revisions, attempt.claim)
             if gate is not None:
                 assert report is not None
-                if gate.ref not in checked:
-                    _check_gate_record(gate, report, history, precedence)
-                    checked.add(gate.ref)
+                _check_gate_record(gate, report, history, gates)
                 report_work = report_target(report.record, history)[1]
                 if slot_number(report_work) > slot_number(claim_work):
                     raise ContractError(f"{INVALID_CLAIM}: {task_id}")
+            released |= release_decision_ids(attempt.claim)
             through = _claim_review_prefix(history, task_id, record, gate)
-            superseded = precedence.superseded(attempt.claim.ref)
-            if precedence.consumed(attempt.claim) & superseded or not _releases_ran(
-                history, attempt.claim, claim_work, precedence, superseded
-            ):
+            try:
+                superseded = _superseded_at_claim(
+                    history,
+                    claim_work,
+                    gate,
+                    gates,
+                    released,
+                    through,
+                )
+            except ContractError as exc:
+                raise ContractError(f"{INVALID_CLAIM}: {task_id}") from exc
+            if not _usable_at_claim(history, attempt.claim, claim_work, superseded):
                 raise ContractError(f"{INVALID_CLAIM}: {task_id}")
             if ancestor_review_reasons(
                 history,
@@ -126,42 +140,6 @@ def _check_claim_gates(
             bindings.append((task_id, slot_number(claim_work), gate_slot, through))
             previous = attempt
     _check_cross_task_gate_order(bindings)
-    return precedence, checked
-
-
-def _releases_ran(
-    history: History,
-    claim: Stored,
-    claim_work: Stored,
-    precedence: Precedence,
-    superseded: set[str],
-) -> bool:
-    """Each dependency effect had a release that could exist at the claim."""
-    entry = task_entries(claim_work.record)[claim.record["task_id"]]
-    tips = (history.tasks.get(t, TaskRecords()).tip for t in entry["depends_on"])
-    effected = [t for t in tips if t is not None and reported_effects(t.result)]
-    if not effected:
-        return True
-    unusable = precedence.unreleasable(claim.ref, superseded)
-    return all(None not in releases(t, history.decisions, unusable) for t in effected)
-
-
-def _check_possible_order(
-    precedence: Precedence,
-    history: History,
-    reports: list[Stored],
-    gates: list[Stored],
-) -> None:
-    """No gate, claim or aggregation can have been published before itself."""
-    if not (impossible := precedence.impossible()):
-        return
-    if any(gate.ref in impossible for gate in gates):
-        raise ContractError(INVALID_GATE)
-    for task_id, records in history.tasks.items():
-        if any(attempt.claim.ref in impossible for attempt in records.attempts):
-            raise ContractError(f"{INVALID_CLAIM}: {task_id}")
-    assert any(report.ref in impossible for report in reports)
-    raise ContractError(INVALID_REPORT)
 
 
 def _claim_review_prefix(
@@ -218,7 +196,7 @@ def _accepted_attempt(
     entry: dict[str, Any],
     reported: dict[str, Any],
     history: History,
-    unreleasable: Callable[[], set[str]],
+    at_gate: tuple[dict[str, _DecisionRecord], set[str]],
 ) -> Attempt | None:
     """The judged attempt an ``eligible`` entry may accept: the one its report
     describes, succeeded and clean, with its uncertain effects released."""
@@ -233,10 +211,7 @@ def _accepted_attempt(
         or reported["status"] != "succeeded"
         or result.record["status"] != "succeeded"
         or result.record["scope_violations"]
-        or (
-            reported_effects(result)
-            and None in releases(attempt, history.decisions, unreleasable())
-        )
+        or None in releases(attempt, *at_gate)
     ):
         return None
     return attempt
@@ -300,13 +275,13 @@ def _check_gate_entry(
     entry: dict[str, Any],
     reported: dict[str, Any],
     history: History,
-    unreleasable: Callable[[], set[str]],
+    at_gate: tuple[dict[str, _DecisionRecord], set[str]],
     through: int,
     superseded: set[str],
 ) -> None:
     if entry["eligibility"] != "eligible":
         return
-    attempt = _accepted_attempt(entry, reported, history, unreleasable)
+    attempt = _accepted_attempt(entry, reported, history, at_gate)
     if attempt is None:
         raise ContractError(INVALID_GATE)
     requirement = claimed_task(history.revisions, attempt.claim).get("review")
@@ -314,27 +289,83 @@ def _check_gate_entry(
 
 
 def _check_gate_record(
-    gate: Stored, report: Stored, history: History, precedence: Precedence
+    gate: Stored, report: Stored, history: History, gates: list[Stored]
 ) -> None:
     try:
         tasks = _gate_structure(gate.record, report, history)
         reported = {e["task_id"]: e for e in report.record["tasks"]}
+        at_gate = _decisions_at_gate(gate.record, history)
         through = review_sequence(gate.record, len(history.reviews))
-        superseded = precedence.superseded(gate.ref)
-        # At most once per gate, and only if an eligible result has effects.
-        unreleasable = cache(partial(precedence.unreleasable, gate.ref, superseded))
+        accounted = _accounted_releases(report, history)
+        report_work = report_target(report.record, history)[1]
+        superseded = _superseded_at_gate(
+            history, report_work, gate, gates, accounted, through
+        )
+        # The claims a gate judges precede it.
+        if any(
+            attempt.claim.record.get("review_seq", 0) > through
+            for entry in report.record["tasks"]
+            for attempt in history.tasks.get(entry["task_id"], TaskRecords()).attempts[
+                : reported_count(entry)
+            ]
+        ):
+            raise ContractError(INVALID_GATE)
         for entry in tasks:
             _check_gate_entry(
                 entry,
                 reported[entry["task_id"]],
                 history,
-                unreleasable,
+                at_gate,
                 through,
                 superseded,
             )
             check_entry(entry, report, history, through)
+        if "completion" in gate.record:
+            _check_completion_history(gate.record, report, history)
     except ContractError as exc:
         raise ContractError(INVALID_GATE) from exc
+
+
+def _accounted_releases(report: Stored, history: History) -> set[str]:
+    """Every effect authorization a claim the report accounts for consumed."""
+    return {
+        decision_id
+        for entry in report.record["tasks"]
+        for attempt in history.tasks.get(entry["task_id"], TaskRecords()).attempts[
+            : reported_count(entry)
+        ]
+        for decision_id in release_decision_ids(attempt.claim)
+    }
+
+
+def _check_completion_history(
+    gate: dict[str, Any], report: Stored, history: History
+) -> None:
+    """Historical completions name real decisions, including dependencies and lineage,
+    the approvals through the report's WorkOrder and every authorization a claim the
+    report accounts for consumed, and the gate's review dispositions."""
+    completion = gate["completion"]
+    edges = _supersession_edges(history)
+    digests = {r.decision["decision_id"]: r.digest for r in history.decisions.values()}
+    given = {
+        (i["decision_id"], i["decision_digest"]) for i in completion["decision_set"]
+    }
+    for decision_id, digest in given:
+        if digests.get(decision_id) != digest:
+            raise ContractError(INVALID_GATE)
+        # Each named decision's direct targets in the set make the closure transitive.
+        if any((target, digests[target]) not in given for target in edges[decision_id]):
+            raise ContractError(INVALID_GATE)
+    target_index = report_target(report.record, history)[0]
+    required = {
+        (revision.record["decision_id"], revision.record["decision_digest"])
+        for revision in history.revisions[: target_index + 1]
+    }
+    consumed = _accounted_releases(report, history)
+    for entry in gate["tasks"]:
+        consumed |= review_decision_ids(entry, history)
+    if not required <= given or not consumed <= {named for named, _ in given}:
+        raise ContractError(INVALID_GATE)
 
 
 def load_snapshot(run: RunPaths) -> Snapshot:
@@ -342,22 +373,37 @@ def load_snapshot(run: RunPaths) -> Snapshot:
     history = load_history(run)
     reports = load_numbered(run, "aggregations")
     gates = load_gates(run)
-    precedence, checked = _check_claim_gates(history, reports, gates)
+    _check_claim_gates(history, reports, gates)
     if reports:
         require_report_attempts(reports[-1], history)
+    established: set[tuple[str, str]] = set()
+    watermark = 0
     for gate in gates:
-        if gate.ref not in checked:
-            report = _judged_report(gate, reports, history)
-            if report is None:
+        report = _judged_report(gate, reports, history)
+        if report is None:
+            raise ContractError(INVALID_GATE)
+        _check_gate_record(gate, report, history, gates)
+        previous, watermark = (
+            watermark,
+            review_sequence(gate.record, len(history.reviews)),
+        )
+        if watermark < previous:
+            raise ContractError(INVALID_GATE)
+        completion = gate.record.get("completion")
+        if isinstance(completion, dict):
+            given = {
+                (item["decision_id"], item["decision_digest"])
+                for item in completion["decision_set"]
+            }
+            if not established <= given:
                 raise ContractError(INVALID_GATE)
-            _check_gate_record(gate, report, history, precedence)
+            established |= given
     targets = []
     for report in reports:
         require_report_attempts(report, history)
         targets.append(report_target(report.record, history)[0])
     if targets != sorted(targets):
         raise ContractError(INVALID_REPORT)
-    _check_possible_order(precedence, history, reports, gates)
     return Snapshot(run, history, reports, gates, is_closed(run))
 
 
