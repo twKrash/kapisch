@@ -277,7 +277,7 @@ Each task has `in_head`, `scope_result` (null when removed), `state` (`not_start
 3. `publish_multi_task_applicability` → applicability `ref`, `digest`.
 4. `publish_workorder_revision` → the head.
 5. For each task in `ready`: `claim_task`, run the worker, `record_attempt_result`.
-6. For a reviewed task: `record_review_report` for every report returned.
+6. For a reviewed task: `record_review_report` for every report returned, except one that contradicts its request (`task-first.md`, "Request and return").
 7. `record_aggregation`, then `record_gate` on it. A dependent task becomes `ready` only when the latest gate marks its predecessors `eligible`, so repeat 5–7 per wave.
 8. The last gate carries `completion`. When `completion_possible` is true, `publish_multi_task_outcome`.
 9. `validate_outcome` from a fresh process if wanted.
