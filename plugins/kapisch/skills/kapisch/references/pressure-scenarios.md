@@ -535,3 +535,46 @@ Negative scenarios:
 203. Explicit-only `focus=security,permissions` is active and discovery reveals a
      migration trigger: preserve exactly the named lenses, do not add derived
      migration/data/recovery lenses, and still check obvious P0/P1 issues.
+
+## Remediation analysis scenarios
+
+These are documented challenge cases, not run trials. WS-10 findings R2-01 and
+R2-02 are a historical example of recurrence, not a controlled baseline.
+
+204. A selected and authorized finding is a local off-by-one with one caller and
+     one test: the owner repairs it inline with a one-row analysis; analysis and
+     repair need no researcher, architect, or implementer dispatch and no
+     subagent-driven development. Independent fix validation still applies.
+205. One resume path loses a persisted decision that other paths also consume:
+     before patching, the owner covers each relevant producer, consumer, and
+     transition with a fix or an unaffected reason, plus negative coverage.
+     Patching only the reported path is not closure.
+206. Closure depends on which of two components owns the state, or needs files
+     or behaviour outside the authorized fix: the owner asks before writing;
+     automatic-fix authorization does not stretch to cover it.
+207. The analysis finds an unrelated defect beside the repaired path: it is
+     recorded as an observation and not fixed in this round.
+208. A standalone review reports an invariant violation and one sibling
+     manifestation: it returns findings only, with no repair design, artifact,
+     fix, approval, or claim that unlisted paths are safe.
+209. A fix changes only the reported path while a same-cause path in scope stays
+     broken: independent validation leaves the finding open. If that path is
+     merely unverified, it records a coverage gap; the analysis is not proof.
+210. Ordinary graph-free `workflow=task` cannot dispatch `researcher` or
+     `architect`: the owner analyses inline or asks, and invents no role,
+     dispatch, or workflow.
+211. While developing Kapisch itself, an external main agent asks a standalone
+     architect one bounded question: it returns advice only in the reply, with no
+     report path, digest, or lifecycle, and refuses to invoke a Kapisch
+     workflow, write plans, implement, or delegate.
+212. A durable fix runs with `handoff=chat` and the controller restarts before
+     validation: the analysis is in the file the fresh reviewer is dispatched
+     with, or is redone there from current evidence, with no new fix
+     authorization or round budget.
+213. A task explicitly states that a `researcher` call is standalone and outside
+     a KAPISCH workflow: it replies directly with its evidence, with no report
+     artifact, path, digest, lifecycle, or transport payload.
+214. A KAPISCH-managed `researcher` or `architect` dispatch returns the bounded
+     v4 transport payload unchanged. So does a task without the explicit
+     standalone, outside-workflow statement: brevity or a missing report path
+     does not select standalone mode.

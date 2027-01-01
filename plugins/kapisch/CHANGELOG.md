@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0 - 2027-01-01 (unreleased)
+
+- Added remediation analysis guidance: the fix owner states the violated
+invariant and impact coverage before repairing a confirmed finding.
+- Added an explicit standalone direct-reply mode to the `researcher` and
+`architect` profiles. Managed dispatch keeps the version-4 transport return.
+
 ## 2.3.1 - 2026-09-28 (unreleased)
 
 - Added agent-facing cross-working-directory discovery and safe invocation
