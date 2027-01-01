@@ -1,8 +1,9 @@
 # Handoff artifacts
 
 This reference is the normative owner of artifact storage, controller write
-ownership, delivery guarantees, reviewer invocation envelopes, and task-ID
-placement. Review and final evidence meaning is owned by [review.md](review.md);
+ownership, delivery guarantees, reviewer invocation envelopes, task-ID
+placement, and the remediation-analysis handoff. Review and final evidence
+meaning is owned by [review.md](review.md);
 recovery of these artifacts is owned by [resume.md](resume.md).
 
 Use `handoff=both` by default: the controller writes a durable handoff and
@@ -563,6 +564,41 @@ limit is reached. Every fix receives a fresh independent reviewer validation.
 
 Automatic fix authorization never authorizes commits, pushes, dependency installs,
 resets, destructive commands, or a later unlimited loop.
+
+## Remediation analysis
+
+Before writing a repair for a selected confirmed finding that violates an
+invariant, the remediation owner (the controller, or an external main agent)
+establishes from current repository evidence the authoritative claim behind the
+invariant, its scope, and the relevant producers, consumers, and state
+transitions. For each relevant path, record the evidence, the planned fix or why
+the path is unaffected, the regression and negative coverage, and any unknown.
+One simple local invariant needs only one row.
+
+The controller records this as a readable section in the existing fix handoff or
+context file that the validating reviewer is dispatched with, never only in
+chat: `handoff=chat` does not suppress this section. A missing or stale analysis
+is redone from current evidence and made available there before validation,
+without rewriting completed evidence. An external main agent working outside a
+KAPISCH-managed workflow records it in its own report, which creates no KAPISCH
+artifact, authority, or approval. The analysis is not a new artifact, schema, or
+stage and is not authority: it never authorizes a fix. Finding selection, `fix_policy` bounds
+and round counts, approved files and behaviour, the single writer, and fresh
+independent validation are unchanged. Escalate unresolved material uncertainty
+before writing. If closure needs a scope or architecture decision, or files or
+behaviour outside the authorization, stop and ask first.
+
+Get the evidence the lightest way that works:
+
+- **inline** (default) when the evidence and solution are local;
+- **assisted** by read-only `researcher` or `architect` evidence when it spans
+  paths or the design is uncertain;
+- **delegated** repair only when a permitted existing route justifies it.
+
+This adds no role, dispatch, or authority and changes no graph-free dispatch
+limit. When the current route cannot dispatch a role, the owner does the
+analysis itself or asks. A simple fix never requires a new agent or
+subagent-driven development.
 
 ## Task ID
 

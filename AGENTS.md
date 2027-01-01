@@ -44,6 +44,30 @@ field must have exactly one owning producer.
 Standalone review does not grant Kapisch authority to manage development of
 Kapisch itself.
 
+### Standalone researcher and architect exception
+
+An external controller, meaning a main agent that is not running a Kapisch
+workflow, may directly invoke `kapisch-researcher` (repository facts and
+evidence) or `kapisch-architect` (advisory proposals) for a bounded question.
+
+Each runs standalone and read-only and must not:
+
+- invoke any Kapisch workflow or dispatch another agent;
+- create or modify plans, artifacts, workflow authority, or source files;
+- implement or execute proposed changes;
+- grant or record approval or authority, or claim readiness.
+
+The controller states in the task that the call is standalone and outside a
+Kapisch workflow. The role profile then replies directly, with no report
+artifact, path, digest, lifecycle, or transport payload. If the role cannot run
+that way, do not use it; gather the evidence inline or ask.
+
+Their output is evidence or advice for the external controller or human to
+judge. Design work informed by it still counts as produced outside Kapisch's
+own orchestration workflows. The exception requires the host's read-only and
+permission enforcement, grants no new tool permission, and covers no other
+role.
+
 ### Code Standards
 
 - Python code must follow PEP 8 and normal Python best practices:

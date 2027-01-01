@@ -712,6 +712,24 @@ class ExtractionAcceptanceTests(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             self.assertFalse((project / ".kapisch/runs/valid").exists())
 
+    def test_advisory_profiles_reply_directly_only_when_explicitly_standalone(
+        self,
+    ) -> None:
+        for role in ("researcher", "architect"):
+            profile = (ROOT / f"agents/kapisch-{role}.toml").read_text(
+                encoding="utf-8"
+            )
+            with self.subTest(role=role):
+                self.assertIn(
+                    "Standalone mode applies only when the task explicitly says",
+                    profile,
+                )
+                self.assertIn("directly in the reply", profile)
+                self.assertIn(
+                    "In every other case, return a bounded v4 transport payload",
+                    profile,
+                )
+
     def test_migration_never_writes_a_legacy_namespace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)

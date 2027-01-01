@@ -115,6 +115,25 @@ a substitute for causal evidence.
 One finding still represents one root cause. Merge same-cause symptoms found in
 multiple files or review passes.
 
+## Finding evidence and repair coverage
+
+A finding's evidence shows that a defect exists, not every path its repair must
+cover. When the defect violates an invariant that other paths must also hold,
+the reviewer states, within the existing finding fields, the supported
+invariant, trigger, affected behavior, and any related manifestations already
+observed. This does not extend the stop condition under
+[Question-driven retrieval](#question-driven-retrieval), ask the reviewer to
+enumerate all paths or design the repair, or widen diff-causal scope. A path the
+reviewer did not list is not thereby verified.
+
+Impact closure belongs to the remediation owner under the "Remediation
+analysis" section of the canonical skill's `references/handoffs.md`. Validation of a fix checks the
+owner's recorded analysis against repository evidence; the analysis is a lead,
+not proof. A path with the same root cause inside diff-causal scope is part of
+the original finding, so leaving it broken leaves that finding open. A relevant
+path that remains unverified is a coverage gap weighed under the existing rules.
+An unrelated sibling defect remains an observation.
+
 ## Discovery and retrieval
 
 ### Mandatory discovery
